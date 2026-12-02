@@ -141,9 +141,43 @@ function leagueClubIds(){
   return ids.length?ids:Object.keys(clubs);
 }
 const screen=document.getElementById('screen'), overlay=document.getElementById('overlay'), sheet=document.getElementById('sheet'), toast=document.getElementById('toast');
-const mediaAsset=(value)=>{if(value==='/assets/club-crests/dynamo-moscow.svg')return value;try{const u=new URL(String(value||''));return u.protocol==='https:'&&u.hostname==='media.goal-api.com'?u.href:''}catch{return ''}};
+const mediaAsset=(value)=>{
+  if(value==='/assets/club-crests/dynamo-moscow.svg') return value;
+  try {
+    const url=new URL(String(value||''));
+    return url.origin==='https://media.goal-api.com'&&!url.username&&!url.password?url.href:'';
+  } catch { return ''; }
+};
+function crestFromApi(value){
+  const file=/^https:\/\/media\.goal-api\.com\/badges\/([0-9]{1,10}_[a-z0-9-]{1,100}\.(?:jpe?g|png|webp))$/i.exec(value)?.[1];
+  if(!file) return value;
+  const path=`/api/club-crests/${file}`;
+  return globalThis.window?.kromkaApiUrl?.(path)||path;
+}
+function onClubCrestError(image){
+  const fallbackSrc=image.dataset.fallbackSrc;
+  if(fallbackSrc){
+    delete image.dataset.fallbackSrc;
+    image.src=fallbackSrc;
+    return;
+  }
+  const fallback=image.nextElementSibling;
+  image.remove();
+  if(fallback) fallback.style.display='grid';
+}
 const escapeMarkup=(value)=>String(value??'').replace(/[&<>"']/g,(ch)=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
-const clubBadge=(id,extra='')=>{const c=clubs[id]||{};const url=mediaAsset(c.badge||c.logo),abbr=escapeMarkup(c.abbr||''),label=escapeMarkup(c.name||c.short||'Клуб'),shape=['shield','crest'].includes(c.shape)?c.shape:'',classes=String(extra).replace(/[^a-zA-Z0-9 _-]/g,''),color=/^#[a-f\d]{3,8}$/i.test(c.color||'')?c.color:'#414b3c',text=/^#[a-f\d]{3,8}$/i.test(c.text||'')?c.text:'#fff';return `<span class="team-mark ${url?'has-logo ':''}${shape} ${classes}" style="--team-color:${color};--team-text:${text}" aria-label="${label}">${url?`<img class="club-logo-img" src="${escapeMarkup(url)}" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove();this.nextElementSibling&&(this.nextElementSibling.style.display='grid')"><span class="mark-fallback">${abbr}</span>`:abbr}</span>`};
+const clubBadge=(id,extra='')=>{
+  const club=clubs[id]||{};
+  const remote=mediaAsset(club.badge||club.logo), url=crestFromApi(remote);
+  const abbr=escapeMarkup(club.abbr||''), label=escapeMarkup(club.name||club.short||'Клуб');
+  const shape=['shield','crest'].includes(club.shape)?club.shape:'';
+  const classes=String(extra).replace(/[^a-zA-Z0-9 _-]/g,'');
+  const color=/^#[a-f\d]{3,8}$/i.test(club.color||'')?club.color:'#414b3c';
+  const text=/^#[a-f\d]{3,8}$/i.test(club.text||'')?club.text:'#fff';
+  const fallbackSrc=remote!==url?` data-fallback-src="${escapeMarkup(remote)}"`:'';
+  const mark=url?`<img class="club-logo-img" src="${escapeMarkup(url)}"${fallbackSrc} alt="" loading="lazy" referrerpolicy="no-referrer" onerror="onClubCrestError(this)"><span class="mark-fallback">${abbr}</span>`:abbr;
+  return `<span class="team-mark ${url?'has-logo ':''}${shape} ${classes}" style="--team-color:${color};--team-text:${text}" aria-label="${label}">${mark}</span>`;
+};
 const statusText=m=>m.status==='live'?`<span class="status live">Live · ${m.time}</span>`:m.status==='finished'?`<span class="status finished">${String(m.time).toLowerCase()}</span>`:`<span class="status soon">${String(m.time).toLowerCase()}</span>`;
 function matchCard(m){const h=clubs[m.home],a=clubs[m.away],followed=favoriteMatches.has(String(m.id));return `<article class="match-card" data-match="${m.id}"><div class="match-top"><span class="match-round">${m.date.toLowerCase()}</span>${statusText(m)}</div><div class="match-row"><div class="team-side">${clubBadge(m.home)}<span class="team-name">${h.short}</span></div><div class="score ${m.status==='soon'?'upcoming':''}">${m.score}</div><div class="team-side away"><span class="team-name">${a.short}</span>${clubBadge(m.away)}</div></div><div class="match-foot"><span class="venue">${m.venue}</span><div class="match-actions"><span>${m.status==='live'?'Матч-центр':m.status==='soon'?'Предматчевая':'Итоги'}</span><button class="star ${followed?'selected':''}" data-fav-match="${m.id}" aria-label="${followed?'Убрать матч из избранного':'Добавить матч в избранное'}" aria-pressed="${followed}" title="${followed?'Убрать из избранного':'Добавить в избранное'}"><svg viewBox="0 0 24 24"><path d="m12 3 2.7 5.5 6.1.9-4.4 4.3 1 6.1-5.4-2.9-5.4 2.9 1-6.1-4.4-4.3 6.1-.9L12 3Z"/></svg></button></div></div></article>`}
 function dateRail(){

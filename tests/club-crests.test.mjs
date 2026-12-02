@@ -15,11 +15,11 @@ const makhachkala = {
   badge: 'https://media.goal-api.com/badges/6210_dinamo-makhachkala.jpg'
 };
 
-function appRegistry() {
-  const context = vm.createContext({ URL });
+function appRegistry(window) {
+  const context = vm.createContext({ URL, window });
   const initialClubs = html.slice(html.indexOf('const clubs={'), html.indexOf('const standings=['));
   const renderer = html.slice(html.indexOf('const mediaAsset='), html.indexOf('const statusText='));
-  vm.runInContext(`${initialClubs}\n${renderer}\nglobalThis.clubData = clubs; globalThis.renderCrest = clubBadge; globalThis.validateMedia = mediaAsset;`, context);
+  vm.runInContext(`${initialClubs}\n${renderer}\nglobalThis.clubData = clubs; globalThis.renderCrest = clubBadge; globalThis.validateMedia = mediaAsset; globalThis.handleCrestError = onClubCrestError;`, context);
   const teamPrelude = goal.slice(0, goal.indexOf('  function scalar(v)'));
   vm.runInContext(`${teamPrelude}\nglobalThis.registry = { teamKey, keyFor };\n})();`, context);
   return context;
@@ -46,7 +46,28 @@ test('API refresh order and old/incorrect remote badges cannot replace the local
   assert.match(app.renderCrest('dynamo'), /src="\/assets\/club-crests\/dynamo-moscow\.svg"/);
   assert.match(app.renderCrest('dynamo'), /team-mark has-logo crest/);
   assert.doesNotMatch(app.renderCrest('dynamo'), /shield|6210_dinamo-makhachkala/);
-  assert.match(app.renderCrest('makhachkala'), /6210_dinamo-makhachkala\.jpg/);
+  assert.match(app.renderCrest('makhachkala'), /src="\/api\/club-crests\/6210_dinamo-makhachkala\.jpg"/);
+});
+
+test('packaged crest requests use the production API and can fall back to the provider and initials', () => {
+  const app = appRegistry({ kromkaApiUrl: path => new URL(path, 'https://tokenapp.ru').href });
+  app.registry.teamKey(makhachkala);
+  const rendered = app.renderCrest('makhachkala');
+  assert.match(rendered, /src="https:\/\/tokenapp\.ru\/api\/club-crests\/6210_dinamo-makhachkala\.jpg"/);
+  assert.ok(rendered.includes(`data-fallback-src="${makhachkala.badge}"`));
+
+  const initials = { style: {} };
+  const image = {
+    dataset: { fallbackSrc: makhachkala.badge },
+    nextElementSibling: initials,
+    remove() { this.nextElementSibling = null; }
+  };
+  app.handleCrestError(image);
+  assert.equal(image.src, makhachkala.badge);
+  assert.equal(image.nextElementSibling, initials);
+  app.handleCrestError(image);
+  assert.equal(image.nextElementSibling, null);
+  assert.equal(initials.style.display, 'grid');
 });
 
 test('the shared renderer uses the same Moscow crest in compact and lineup contexts', () => {

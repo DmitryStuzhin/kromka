@@ -16,6 +16,9 @@ const GOAL_API_KEY = process.env.GOAL_API_KEY || '';
 const API_FOOTBALL_API_KEY = process.env.API_FOOTBALL_API_KEY || '';
 const LEAGUE_ID = process.env.GOAL_RPL_LEAGUE_ID || 'cmr77dvua00a4rx061d2jre7p';
 const API_BASE = process.env.GOAL_API_BASE || 'https://api.goal-api.com/v1';
+const GOAL_MEDIA_ORIGIN = 'https://media.goal-api.com';
+const CREST_FILE = /^([0-9]{1,10}_[a-z0-9-]{1,100}\.(?:jpe?g|png|webp))$/i;
+const CREST_LIMIT = 256 * 1024;
 const API_FOOTBALL_BASE = 'https://v3.football.api-sports.io';
 const FLASHSCORE_ENABLED = process.env.RPL_FLASHSCORE_ENABLED !== 'false';
 const FLASHSCORE_PROXY_URL = (process.env.RPL_FLASHSCORE_PROXY_URL || 'http://127.0.0.1:8765').replace(/\/+$/, '');
@@ -50,6 +53,7 @@ const API_FOOTBALL_TEAM_IDS_BY_GOAL_ID = new Map([
 const cache = new Map();
 const knownFixtures = new Map();
 const knownTeams = new Set();
+const clubCrests = new Map();
 const apiFootballPendingSquads = new Map();
 const apiFootballPendingPortraitChecks = new Map();
 let persistentCache = { version: 1, teams: {}, portraitChecks: {}, dailyRequests: {} };
@@ -349,9 +353,45 @@ function syncGoalLiveSocket(fixtures) {
   });
 }
 function teamIdOf(team) { return String(team?.id || team?.teamId || team?.team_id || ''); }
+function rememberClubCrest(team, fallback) {
+  const source = team?.badge || team?.logo || team?.crest || team?.image || fallback;
+  if (!source) return;
+  let url;
+  try { url = new URL(source); } catch { return; }
+  if (url.origin !== GOAL_MEDIA_ORIGIN || url.username || url.password || url.search || url.hash) return;
+  const filename = url.pathname.startsWith('/badges/') && CREST_FILE.exec(url.pathname.slice(8))?.[1];
+  if (!filename || clubCrests.has(filename)) return;
+  if (clubCrests.size >= 128) clubCrests.delete(clubCrests.keys().next().value);
+  clubCrests.set(filename, { expiresAt: 0 });
+}
+async function fetchClubCrest(filename) {
+  const response = await fetch(`${GOAL_MEDIA_ORIGIN}/badges/${filename}`, {
+    signal: AbortSignal.timeout(8000), redirect: 'error'
+  });
+  const type = response.headers.get('content-type')?.split(';')[0];
+  if (!response.ok || !response.body || !/^image\/(?:jpeg|png|webp)$/.test(type || '') || Number(response.headers.get('content-length')) > CREST_LIMIT) {
+    await response.body?.cancel();
+    throw new Error('Crest unavailable');
+  }
+  const chunks = [];
+  let length = 0;
+  for await (const chunk of response.body) {
+    length += chunk.length;
+    if (length > CREST_LIMIT) throw new Error('Crest exceeded size limit');
+    chunks.push(chunk);
+  }
+  const bytes = Buffer.concat(chunks, length);
+  // GOAL sometimes serves PNG bytes at a .jpg URL with an image/jpeg header.
+  if (bytes.subarray(0, 8).toString('hex') === '89504e470d0a1a0a') return { type: 'image/png', bytes };
+  if (bytes.subarray(0, 3).toString('hex') === 'ffd8ff') return { type: 'image/jpeg', bytes };
+  if (bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP') return { type: 'image/webp', bytes };
+  throw new Error('Invalid crest image');
+}
 function rememberFixtures(payload) {
   const rows = Array.isArray(payload?.data) ? payload.data : Array.isArray(payload) ? payload : [];
   for (const item of rows) {
+    rememberClubCrest(item.homeTeam || item.home_team || item.home || item.teams?.home || item.participants?.[0], item.teamHomeBadge);
+    rememberClubCrest(item.awayTeam || item.away_team || item.away || item.teams?.away || item.participants?.[1], item.teamAwayBadge);
     const id = String(item?.id || item?.fixtureId || '');
     const homeTeamId = String(item?.homeTeamId || item?.home_team_id || teamIdOf(item?.homeTeam || item?.home_team || item?.teams?.home) || '');
     const awayTeamId = String(item?.awayTeamId || item?.away_team_id || teamIdOf(item?.awayTeam || item?.away_team || item?.teams?.away) || '');
@@ -372,6 +412,7 @@ function rememberStandingsTeams(value, depth = 0) {
   if (!value || typeof value !== 'object' || depth > 8) return;
   if (Array.isArray(value)) { for (const row of value) rememberStandingsTeams(row, depth + 1); return; }
   for (const id of [value.teamId, value.team_id, value.team?.id, value.club?.id, value.participant?.id]) if (id) knownTeams.add(String(id));
+  rememberClubCrest(value.team || value.club || value.participant || value);
   for (const [key, child] of Object.entries(value)) if (child && typeof child === 'object' && !['team', 'club', 'participant'].includes(key)) rememberStandingsTeams(child, depth + 1);
 }
 function moscowDay() {
@@ -1005,6 +1046,23 @@ const server = http.createServer(async (req, res) => {
     const heartbeat = setInterval(() => { if (!res.destroyed) res.write(': ping\n\n'); }, 25_000);
     res.on('close', () => { clearInterval(heartbeat); liveStreamClients.delete(res); });
     return;
+  }
+  if (url.pathname.startsWith('/api/club-crests/')) {
+    const filename = url.pathname.slice('/api/club-crests/'.length);
+    const crest = clubCrests.get(filename);
+    if (!crest) return send(res, 404, { error: 'Unknown club crest' });
+    if (!crest.pending && Date.now() >= crest.expiresAt) {
+      crest.pending = fetchClubCrest(filename).then(image => {
+        crest.image = image;
+        crest.expiresAt = Date.now() + 24 * 60 * 60_000;
+      }).catch(() => {
+        crest.expiresAt = Date.now() + 60_000;
+      }).finally(() => { crest.pending = null; });
+    }
+    await crest.pending;
+    if (!crest.image) return send(res, 502, { error: 'Club crest unavailable' });
+    const { bytes, type } = crest.image;
+    return send(res, 200, bytes, type, { 'Cache-Control': 'public, max-age=86400', 'Content-Length': bytes.length });
   }
   if (url.pathname === '/api/rpl') {
     const season = url.searchParams.get('season') || process.env.GOAL_RPL_SEASON || '2026';
