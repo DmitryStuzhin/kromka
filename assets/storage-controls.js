@@ -28,6 +28,7 @@
           status.textContent = 'Избранное и любимый клуб удалены из этого браузера. Обновите другие открытые вкладки КРОМКИ.';
         } else {
           localStorage.removeItem('kromka:offline-season');
+          await window.kromkaOfflineCache?.clear();
           if (!('caches' in window)) throw new Error('Cache API unavailable');
           const keys = (await caches.keys()).filter(key => key.startsWith('temp-rpl-shell-'));
           await Promise.all(keys.map(key => caches.delete(key)));

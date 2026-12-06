@@ -215,6 +215,8 @@
   const squadPending = new Set();
   const lineupCache = new Map();
   const lineupPending = new Set();
+  const detailRequests = new Map();
+  const warmed = new Map();
   const matchInsightsCache = new Map();
   const matchInsightsPending = new Map();
   const positionNames = { Goalkeepers: 'Вратари', Defenders: 'Защитники', Midfielders: 'Полузащитники', Forwards: 'Нападающие' };
@@ -228,11 +230,13 @@
   function playerPhoto(player) {
     return playerPhotoUrl(player?.image || player?.playerImage || player?.photo || player?.avatar) || playerPhotoUrl(player?.portraitPath);
   }
+  const portraitIdentity = player => String(player?.profileId || player?.playerId || player?.id || '');
   function playerAvatar(player, size = '') {
     const name = playerName(player);
     const image = playerPhoto(player);
     const initials = name.split(/\s+/).slice(0, 2).map((part) => Array.from(part)[0] || '').join('').toUpperCase() || '•';
-    return `<span class="player-avatar ${size} no-photo">${image ? `<img src="${safe(image)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onload="this.parentElement.classList.remove('no-photo')" onerror="this.hidden=true">` : ''}<span class="avatar-fallback" aria-hidden="true">${safe(initials)}</span></span>`;
+    const source = window.imageSourceAttributes?.(image, portraitIdentity(player)) || `src="${safe(image)}"`;
+    return `<span class="player-avatar ${size} no-photo">${image ? `<img ${source} alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" onload="this.parentElement.classList.remove('no-photo')" onerror="this.hidden=true">` : ''}<span class="avatar-fallback" aria-hidden="true">${safe(initials)}</span></span>`;
   }
   function playerProfileAttrs(player, clubKey) {
     const role = window.rplLineupLayout?.roles[player?.tacticalRole]?.[1];
@@ -256,6 +260,34 @@
   function loadingMarkup(label, count = 3) {
     return `<div class="loading-state" role="status" aria-live="polite"><div class="loading-state-label">${safe(label)}</div><div class="loading-skeleton-stack">${Array.from({ length: count }, () => '<div class="skeleton-row" aria-hidden="true"></div>').join('')}</div></div>`;
   }
+  const rosterPath = id => `/api/teams/${encodeURIComponent(id)}/players`;
+  const lineupPath = id => `/api/fixtures/${encodeURIComponent(id)}/lineups`;
+  const rosterRows = payload => Array.isArray(payload?.data) ? payload.data : findArray(payload, ['players', 'items', 'data']);
+  function fetchDetail(path, valid) {
+    if (!detailRequests.has(path)) {
+      const request = (async () => {
+        const response = await apiFetch(path, { cache: 'no-store', signal: globalThis.AbortSignal?.timeout?.(15_000) });
+        if (!response.ok) throw new Error(`Detail HTTP ${response.status}`);
+        const payload = await response.json();
+        if (valid(payload)) void window.kromkaOfflineCache?.saveDetail(path, payload);
+        return payload;
+      })().finally(() => detailRequests.delete(path));
+      detailRequests.set(path, request);
+    }
+    return detailRequests.get(path);
+  }
+  async function loadDetail(path, valid, ttl, show) {
+    const snapshot = await window.kromkaOfflineCache?.readDetail(path);
+    const saved = snapshot && valid(snapshot.payload) ? snapshot : null;
+    if (saved) {
+      show(saved.payload, true);
+      if (!navigator.onLine || Date.now() - saved.at < ttl) return;
+    }
+    try {
+      const payload = await fetchDetail(path, valid);
+      if (!saved || valid(payload)) show(payload, false);
+    } catch { if (!saved) show(null, false); }
+  }
   async function loadClubSquad(clubKey) {
     const root = document.getElementById('clubSquad'); if (!root || !clubs[clubKey]) return;
     if (squadCache.has(clubKey)) { root.setAttribute('aria-busy', 'false'); root.innerHTML = rosterMarkup(squadCache.get(clubKey), squadMetaCache.get(clubKey), clubKey); return; }
@@ -266,13 +298,19 @@
     root.setAttribute('aria-busy', 'true');
     root.innerHTML = loadingMarkup('Загружаем состав…', 3);
     try {
-      const response = await apiFetch(`/api/teams/${encodeURIComponent(teamId)}/players`, { cache: 'no-store' });
-      if (!response.ok) throw new Error(`Roster HTTP ${response.status}`);
-      const payload = await response.json(); const rows = Array.isArray(payload.data) ? payload.data : findArray(payload, ['players', 'items', 'data']);
-      const meta = { ...(payload.portraitFallback || {}), provider: payload.provider || 'GOAL API', supplementalProvider: payload.supplementalProvider || '' };
-      squadCache.set(clubKey, rows); squadMetaCache.set(clubKey, meta);
-      const current = document.getElementById('clubSquad'); if (current && selectedClub === clubKey) { current.setAttribute('aria-busy', 'false'); current.innerHTML = rosterMarkup(rows, meta, clubKey); }
-    } catch { const current = document.getElementById('clubSquad'); if (current && selectedClub === clubKey) { current.setAttribute('aria-busy', 'false'); current.innerHTML = '<div class="empty-note">Ростер сейчас недоступен. Попробуйте открыть клуб позже.</div>'; } }
+      await loadDetail(rosterPath(teamId), payload => rosterRows(payload).length, 10 * 60_000, (payload, saved) => {
+        const rows = rosterRows(payload);
+        const meta = { ...(payload?.portraitFallback || {}), provider: payload?.provider || 'GOAL API', supplementalProvider: payload?.supplementalProvider || '' };
+        if (rows.length && !saved) { squadCache.set(clubKey, rows); squadMetaCache.set(clubKey, meta); }
+        const current = document.getElementById('clubSquad');
+        if (current && selectedClub === clubKey) {
+          current.setAttribute('aria-busy', 'false');
+          current.innerHTML = payload
+            ? (saved ? '<p class="lineup-cache-note">Сохранённый состав</p>' : '') + rosterMarkup(rows, meta, clubKey)
+            : '<div class="empty-note">Состав клуба сейчас недоступен. Попробуйте открыть клуб позже.</div>';
+        }
+      });
+    }
     finally { squadPending.delete(clubKey); }
   }
   function lineupLists(team) {
@@ -280,6 +318,40 @@
     const starters = team?.startingLineups || team?.starting_lineups || entries.find(([key]) => /starting|starter/i.test(key))?.[1] || [];
     const bench = team?.substitutes || team?.substitute || team?.bench || team?.substitutesBench || entries.find(([key]) => /substitut|bench/i.test(key))?.[1] || [];
     return { starters, bench };
+  }
+  function allLineupPlayers(payload) {
+    const data = payload?.data || payload || {};
+    return [data.home || data.homeTeam, data.away || data.awayTeam, payload?.prediction?.home, payload?.prediction?.away]
+      .flatMap(side => { const { starters, bench } = lineupLists(side); return [...starters, ...bench]; });
+  }
+  function warmOfflineMedia() {
+    const cache = window.kromkaOfflineCache;
+    if (!cache || !navigator.onLine) return;
+    function warmOnce(key, action) {
+      if (Date.now() - (warmed.get(key) || 0) < 15 * 60_000) return;
+      warmed.set(key, Date.now());
+      void Promise.resolve().then(action).catch(() => warmed.delete(key));
+    }
+    const portraits = players => cache.warmImages(players.map(player => [playerPhoto(player), portraitIdentity(player)]));
+    warmOnce('crests', () => cache.warmImages(leagueClubIds().map(id => [clubCrestUrl(clubs[id]), id])));
+    const club = clubs[myClubKey()];
+    if (club?.apiId) {
+      const path = rosterPath(club.apiId);
+      warmOnce(path, async () => {
+        await loadDetail(path, payload => rosterRows(payload).length, 10 * 60_000, payload => portraits(rosterRows(payload)));
+      });
+    }
+    const today = moscowDateKey();
+    const fixtures = matches.filter(match => match.dateKey === today && match.status !== 'soon')
+      .sort((a, b) => Number(b.status === 'live') - Number(a.status === 'live') || Number(isTrackedFixture(b)) - Number(isTrackedFixture(a)))
+      .slice(0, 2);
+    for (const match of fixtures) {
+      const path = lineupPath(match.id);
+      warmOnce(path, async () => {
+        await loadDetail(path, payload => allLineupPlayers(payload).length, match.status === 'live' ? 60_000 : 24 * 60 * 60_000,
+          payload => portraits(allLineupPlayers(payload)));
+      });
+    }
   }
   function formationOf(team, players, fallback) {
     const named = plain(team?.formation || team?.system || team?.teamSystem || fallback || '');
@@ -326,17 +398,27 @@
     const root = document.getElementById('matchLineups'); if (!root) return;
     const cached = lineupCache.get(match.id);
     const status = match.status, ttl = status === 'finished' ? 24 * 60 * 60_000 : 60_000;
-    if (cached?.status === status && Date.now() - cached.at < ttl) { root.setAttribute('aria-busy', 'false'); root.innerHTML = lineupsMarkup(cached.payload, match); return; }
+    const savedNote = '<p class="lineup-cache-note">Сохранённые составы</p>';
+    if (cached?.status === status && Date.now() - cached.at < ttl) {
+      root.setAttribute('aria-busy', 'false');
+      root.innerHTML = lineupsMarkup(cached.payload, match);
+      return;
+    }
     if (lineupPending.has(match.id)) return;
     lineupPending.add(match.id);
     root.setAttribute('aria-busy', 'true');
     root.innerHTML = loadingMarkup('Загружаем составы…', 4);
     try {
-      const response = await apiFetch(`/api/fixtures/${encodeURIComponent(match.id)}/lineups`, { cache: 'no-store' });
-      if (!response.ok) throw new Error(`Lineups HTTP ${response.status}`);
-      const payload = await response.json(); lineupCache.set(match.id, { at: Date.now(), status, payload });
-      const current = document.getElementById('matchLineups'); if (current && modalMatch?.id === match.id) { current.setAttribute('aria-busy', 'false'); current.innerHTML = lineupsMarkup(payload, modalMatch); }
-    } catch { const current = document.getElementById('matchLineups'); if (current && modalMatch?.id === match.id) { current.setAttribute('aria-busy', 'false'); current.innerHTML = '<div class="empty-note">Составы матча сейчас недоступны. Попробуйте позже.</div>'; } }
+      await loadDetail(lineupPath(match.id), payload => allLineupPlayers(payload).length, 60_000, (payload, saved) => {
+        if (payload && !saved) lineupCache.set(match.id, { at: Date.now(), status, payload });
+        const current = document.getElementById('matchLineups');
+        if (current && modalMatch?.id === match.id) {
+          current.setAttribute('aria-busy', 'false');
+          current.innerHTML = payload ? (saved ? savedNote : '') + lineupsMarkup(payload, modalMatch)
+            : '<div class="empty-note">Составы матча сейчас недоступны. Попробуйте позже.</div>';
+        }
+      });
+    }
     finally { lineupPending.delete(match.id); }
   }
   function applyMatchInsights(match, result) {
@@ -429,6 +511,7 @@
     window.rplDataProvider = payload.provider || 'GOAL API';
     window.rplStandingsProvider = payload.standingsProvider || payload.provider || 'GOAL API';
     window.rplGoalApiConfigured = Boolean(window.rplGoalApiConfigured || payload.supplementalProvider || payload.provider === 'GOAL API');
+    window.kromkaInitialLoading = false;
     window.isLiveData = true; window.dataFreshAt = payload.fetchedAt || new Date().toISOString(); window.fixtureHistoryComplete = payload.fixtureHistoryComplete !== false;
     window.tablePage = liveTablePage; window.clubPage = liveClubPageRoster; window.openMatch = liveOpenMatch;
     window.loadMatchLineups = loadLineups;
@@ -458,6 +541,7 @@
       applyPayload(payload);
       if (window.kromkaNative) {
         try { localStorage.setItem('kromka:offline-season', JSON.stringify({savedAt:Date.now(),payload})); } catch { /* Storage can be full or unavailable. */ }
+        warmOfflineMedia();
       }
       if (!quiet) showToast('Данные обновлены');
     })();
@@ -485,6 +569,16 @@
   }
   setDataRibbon();
   setRefreshBusy(true);
+  function finishInitialLoad() {
+    if (!window.kromkaInitialLoading) return;
+    window.kromkaInitialLoading = false;
+    if (tab === 'today') render();
+  }
+  if (window.kromkaInitialLoading) setTimeout(finishInitialLoad, 3200);
+  if (window.kromkaOfflineCache) {
+    document.addEventListener('kromka:selection', warmOfflineMedia);
+    window.addEventListener('online', warmOfflineMedia);
+  }
   window.refreshGoalData = () => refresh().catch(() => showToast(window.isLiveData ? 'Не удалось обновить данные' : 'Источники данных недоступны; показано демо'));
   apiFetch('/api/status', { cache: 'no-store' }).then((r) => r.ok ? r.json() : ({ configured: false })).then((status) => {
     window.rplDataProvider = status.provider || 'GOAL API';
@@ -495,7 +589,7 @@
     const seasonLabel = document.getElementById('brand-season');
     if (seasonLabel && /^\d{4}$/.test(String(window.rplSeason))) seasonLabel.textContent = `РПЛ · ${window.rplSeason}/${String(Number(window.rplSeason) + 1).slice(-2)}`;
     return refresh({ quiet: true }).catch((error) => { console.warn('RPL data providers unavailable; retaining explicit demo view', error); setDataRibbon(true); render(); });
-  }).catch(() => setDataRibbon(true)).finally(() => { if (!refreshPending) setRefreshBusy(false); });
+  }).catch(() => setDataRibbon(true)).finally(() => { finishInitialLoad(); if (!refreshPending) setRefreshBusy(false); });
   setInterval(() => { if (window.isLiveData && document.visibilityState === 'visible') refresh({ quiet: true }).catch(() => console.warn('Не удалось обновить данные матчей')); }, 30 * 1000);
   if (!window.kromkaNative && 'serviceWorker' in navigator) navigator.serviceWorker.register('/service-worker.js').catch((e) => console.warn('PWA worker unavailable', e));
 })();

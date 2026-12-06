@@ -15,7 +15,7 @@
   <meta name="apple-mobile-web-app-title" content="КРОМКА" />
   <script src="/assets/match-presentation.js?v=match-insights-ru-20261120b"></script>
   <script src="/assets/goal-insights.js?v=match-insights-ru-20261120b" defer></script>
-  <script src="/goal-data.js?v=clubs-rounds-20261206" defer></script>
+  <script src="/goal-data.js?v=offline-media-20261206" defer></script>
   <link rel="stylesheet" href="/assets/live-data.css?v=dynamo-crest-20261102b" />
   <link rel="stylesheet" href="/assets/ui-polish.css" />
   <script src="/assets/ui-polish.js" defer></script>
@@ -23,7 +23,7 @@
   <script src="/assets/stat-charts.js" defer></script>
   <script src="/assets/lineup-layout.js" defer></script>
   <script src="/assets/match-chronology.js?v=football-goal-20261120" defer></script>
-  <script src="/assets/detail-screens.js?v=chronology-ledger-20261120b" defer></script>
+  <script src="/assets/detail-screens.js?v=offline-profile-20261206" defer></script>
   <script src="/assets/concept-views.js?v=concept-views-20261116" defer></script>
   <style>
     :root{--paper:#f2f1eb;--white:#fffefa;--ink:#181a17;--muted:#777970;--line:#dcdcd2;--lime:#c9f35a;--lime-dark:#9bc72e;--red:#ef5339;--night:#1c201c;--soft:#e9e8df;--mono:'IBM Plex Mono',monospace;--display:'Oswald','Arial Narrow',sans-serif;--body:'Golos Text',Arial,sans-serif}
@@ -43,7 +43,7 @@
   <link rel="stylesheet" href="/assets/stat-charts.css" />
   <link rel="stylesheet" href="/assets/detail-data.css?v=football-goal-20261120" />
   <link rel="stylesheet" href="/assets/concept-views.css?v=playoff-zones-20261206" />
-  <link rel="stylesheet" href="/assets/matchday.css?v=mobile-fit-20261206" />
+  <link rel="stylesheet" href="/assets/matchday.css?v=startup-cache-20261206" />
 </head>
 <body>
 <div class="app" id="app">
@@ -166,6 +166,11 @@ function onClubCrestError(image){
   if(fallback) fallback.style.display='grid';
 }
 const escapeMarkup=(value)=>String(value??'').replace(/[&<>"']/g,(ch)=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+function imageSourceAttributes(url, identity = '') {
+  const cached = globalThis.window?.kromkaOfflineCache?.attributes(url, identity);
+  return `${cached?.source || 'src'}="${escapeMarkup(url)}"${cached?.identity ? ` data-kromka-identity="${escapeMarkup(cached.identity)}"` : ''}`;
+}
+const clubCrestUrl = club => crestFromApi(mediaAsset(club?.badge || club?.logo));
 const clubBadge=(id,extra='')=>{
   const club=clubs[id]||{};
   const remote=mediaAsset(club.badge||club.logo), url=crestFromApi(remote);
@@ -175,7 +180,7 @@ const clubBadge=(id,extra='')=>{
   const color=/^#[a-f\d]{3,8}$/i.test(club.color||'')?club.color:'#414b3c';
   const text=/^#[a-f\d]{3,8}$/i.test(club.text||'')?club.text:'#fff';
   const fallbackSrc=remote!==url?` data-fallback-src="${escapeMarkup(remote)}"`:'';
-  const mark=url?`<img class="club-logo-img" src="${escapeMarkup(url)}"${fallbackSrc} alt="" loading="lazy" referrerpolicy="no-referrer" onerror="onClubCrestError(this)"><span class="mark-fallback">${abbr}</span>`:abbr;
+  const mark=url?`<img class="club-logo-img" ${imageSourceAttributes(url, id)}${fallbackSrc} alt="" loading="lazy" referrerpolicy="no-referrer" onload="this.dataset.kromkaReady='true'" onerror="onClubCrestError(this)"><span class="mark-fallback">${abbr}</span>`:abbr;
   return `<span class="team-mark ${url?'has-logo ':''}${shape} ${classes}" style="--team-color:${color};--team-text:${text}" aria-label="${label}">${mark}</span>`;
 };
 const statusText=m=>m.status==='live'?`<span class="status live">Live · ${m.time}</span>`:m.status==='finished'?`<span class="status finished">${String(m.time).toLowerCase()}</span>`:`<span class="status soon">${String(m.time).toLowerCase()}</span>`;
@@ -317,9 +322,11 @@ function fixtureGroups(rows){
 function home(){
   const date=moscowDateKey();
   const daily=matches.filter(m=>m.dateKey===date).sort(compareMatchTimes);
-  return `<div class="matchday-page matchday-dashboard"><div class="matchday-heading"><h1>Сегодня</h1><span class="dashboard-date">${formatCalendarDate(date)}${window.isLiveData?'':' · Демо'}</span></div>
+  const loading=window.kromkaInitialLoading && !window.isLiveData;
+  return `<div class="matchday-page matchday-dashboard"><div class="matchday-heading"><h1>Сегодня</h1><span class="dashboard-date">${formatCalendarDate(date)}${window.isLiveData||loading?'':' · Демо'}</span></div>
     <section class="dashboard-section"><div class="dashboard-section-head"><h2>Сегодня в РПЛ</h2><button data-open-schedule>Календарь</button></div>
-    ${daily.length?daily.map(matchdayRow).join(''):'<p class="matchday-empty">Сегодня матчей нет.</p>'}</section></div>`;
+    ${loading ? '<div class="matchday-startup" role="status"><span>Загружаем расписание</span><div aria-hidden="true"></div></div>' :
+      daily.length ? daily.map(matchdayRow).join('') : '<p class="matchday-empty">Сегодня матчей нет.</p>'}</section></div>`;
 }
 function matchIsFollowed(m){return favoriteMatches.has(String(m.id))||favorites.has(m.home)||favorites.has(m.away)}
 function matchesPage(){return matchdayPage('Матчи')}

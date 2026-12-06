@@ -204,6 +204,7 @@
     const name = profile?.name || player.name || 'Игрок';
     const position = playerPositionLabels[String(player.position || '').trim().toLowerCase()] || player.position || '';
     const photo = window.rplPlayerPhotoUrl?.(profile?.photo || player.photo) || '';
+    const source = window.imageSourceAttributes?.(photo, player.id) || `src="${escape(photo)}"`;
     const initials = name.trim().split(/\s+/).slice(0, 2).map(part => Array.from(part)[0] || '').join('').toUpperCase();
     const age = profile?.age ?? player.age;
     const number = player.number || profile?.number;
@@ -214,7 +215,7 @@
     ].filter(([, value]) => value != null && value !== '');
     return `<div class="detail-page player-detail-page" style="${window.rplMatchPresentation?.clubStyle(club)||''}">
       <div class="detail-toolbar"><button type="button" class="detail-back" data-detail-back aria-label="Назад"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 12H4m7-7-7 7 7 7"/></svg></button><span class="detail-toolbar-label">Профиль игрока</span><span class="detail-toolbar-spacer"></span></div>
-      <header class="player-profile-hero"><div class="player-profile-avatar"><span aria-hidden="true">${escape(initials)}</span>${photo ? `<img src="${escape(photo)}" alt="" decoding="async" referrerpolicy="no-referrer" onerror="this.hidden=true">` : ''}</div>
+      <header class="player-profile-hero"><div class="player-profile-avatar"><span aria-hidden="true">${escape(initials)}</span>${photo ? `<img ${source} alt="" decoding="async" referrerpolicy="no-referrer" onerror="this.hidden=true">` : ''}</div>
       <div class="player-profile-copy"><h1>${escape(name)}</h1>${key ? `<button type="button" class="player-profile-club" data-detail-club="${escape(key)}">${clubBadge(key, 'player-club-crest')}<span>${escape(club.short || club.name)}</span></button>` : ''}</div></header>
       ${facts.length ? `<dl class="player-facts">${facts.map(([label, value]) => `<div><dt>${label}</dt><dd>${escape(value)}</dd></div>`).join('')}</dl>` : ''}
       <div aria-busy="${route.profileState === 'loading'}">${playerStatsPage(route)}</div>

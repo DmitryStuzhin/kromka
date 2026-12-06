@@ -111,6 +111,15 @@ html, body { background: #cbd6e3; }
 }
 .matchday-data .prototype-strip > span + span { display: none; }
 .matchday-data .icon-button { width: 44px; height: 44px; color: var(--matchday-muted); }
+.matchday-startup { min-height: 152px; padding: 22px var(--matchday-inset); color: var(--matchday-muted); font: 500 14px/1.4 var(--body); }
+.matchday-startup > div { margin-top: 16px; height: 2px; overflow: hidden; background: var(--matchday-tint); }
+.matchday-startup > div::before { content: ''; display: block; width: 32%; height: 100%; background: var(--matchday-blue); animation: matchday-startup 1.15s ease-in-out infinite alternate; }
+@keyframes matchday-startup { to { transform: translateX(210%); } }
+@media (prefers-reduced-motion: reduce) { .matchday-startup > div::before { animation: none; } }
+.lineup-cache-note { margin: 0 0 12px; color: var(--matchday-muted); font-size: 13px; }
+.app img[data-kromka-media]:not([src]) { visibility: hidden; }
+.team-mark.has-logo .club-logo-img[data-kromka-media]:not([data-kromka-ready]) { position: absolute; inset: 0; visibility: hidden; }
+.team-mark.has-logo img[data-kromka-media]:not([data-kromka-ready]) + .mark-fallback { display: grid; color: var(--matchday-navy); }
 
 .main:has(.matchday-page), .main.matchday-detail {
   padding: 0;
