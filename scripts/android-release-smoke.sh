@@ -5,9 +5,9 @@ adb install -r release/kromka-release.apk
 adb shell am start -W -n ru.tokenapp.kromka/.MainActivity
 ready=false
 for attempt in {1..15}; do
-  adb shell uiautomator dump /sdcard/kromka-release-window.xml > /dev/null
-  adb pull /sdcard/kromka-release-window.xml release/window.xml > /dev/null
-  if python3 - <<'PY'
+  if adb shell uiautomator dump /sdcard/kromka-release-window.xml > /dev/null &&
+     adb pull /sdcard/kromka-release-window.xml release/window.xml > /dev/null &&
+     python3 - <<'PY'
 import xml.etree.ElementTree as ET
 root=ET.parse('release/window.xml').getroot()
 labels=' '.join(n.attrib.get('text','')+' '+n.attrib.get('content-desc','') for n in root.iter())
@@ -25,8 +25,9 @@ adb shell dumpsys activity activities > release/activity.txt
 adb shell am start -W -a android.settings.APPLICATION_DETAILS_SETTINGS -d package:ru.tokenapp.kromka
 info_ready=false
 for attempt in {1..15}; do
-  adb shell uiautomator dump /sdcard/kromka-app-info.xml > /dev/null
-  if adb pull /sdcard/kromka-app-info.xml release/app-info.xml > /dev/null 2>&1 && python3 - <<'PYINFO'
+  if adb shell uiautomator dump /sdcard/kromka-app-info.xml > /dev/null &&
+     adb pull /sdcard/kromka-app-info.xml release/app-info.xml > /dev/null 2>&1 &&
+     python3 - <<'PYINFO'
 import xml.etree.ElementTree as ET
 root=ET.parse('release/app-info.xml').getroot()
 labels=' '.join(n.attrib.get('text','') for n in root.iter())
