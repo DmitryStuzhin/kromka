@@ -192,6 +192,7 @@ function mergeGoalFixtures(flashFixtures, goalFixtures, currentFixtures = []) {
       const status = current && goalStatusCategory(current.matchStatus || current.status);
       if (status) {
         fixture.matchStatus = status === 'finished' ? 'FINISHED' : 'LIVE';
+        fixture.status = fixture.matchStatus;
         fixture.matchLive = status === 'live';
         fixture.matchMinute = goalClockMinute(current);
         fixture.matchElapsed = current.matchElapsed;

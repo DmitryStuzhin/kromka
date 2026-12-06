@@ -337,6 +337,8 @@ test('fresh daily scores override stale season rows without changing the primary
   assert.equal(fixtures.data[0].id, 'FS123456');
   assert.equal(fixtures.data[0].goalFixtureId, 'goal-live');
   assert.equal(fixtures.data[0].matchStatus, 'LIVE');
+  assert.equal(fixtures.data[0].status, 'LIVE');
+  assert.equal(fixtures.data[0].matchLive, true);
   assert.equal(fixtures.data[0].matchMinute, '90+');
   assert.equal(fixtures.data[0].homeScore, 2);
   assert.equal(fixtures.data[0].awayScore, 0);
