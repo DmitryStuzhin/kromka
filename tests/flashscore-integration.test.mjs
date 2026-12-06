@@ -315,34 +315,53 @@ for (const standingsUnavailable of [false, true]) {
   });
 }
 
-test('fresh daily scores override stale season rows without changing the primary fixture ID', async t => {
-  const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Moscow', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
-  const historical = { ...goalFixture('goal-live'), kickoffUtc: `${today}T19:00:00+03:00`, matchStatus: 'LIVE', homeScore: 1, awayScore: 0, matchMinute: '10' };
-  const fallback = goalHandler();
-  const goal = await startMock((req, res) => {
-    const url = new URL(req.url, 'http://goal.test');
-    if (url.pathname === '/v1/fixtures') {
-      const current = url.searchParams.get('from') === url.searchParams.get('to');
-      return json(res, 200, { data: [{ ...historical, ...(current ? { homeScore: 2, matchMinute: '90+' } : {}) }] });
-    }
-    return fallback(req, res);
+const dailyStatusCases = [
+  {
+    description: 'fresh live scores override a scheduled fixture without changing its ID',
+    primary: { st: 1, live: false, hg: null, ag: null },
+    daily: { matchStatus: 'LIVE', homeScore: 2, matchMinute: '90+' },
+    expected: { status: 'LIVE', matchLive: true, matchMinute: '90+', homeScore: 2, awayScore: 0 }
+  },
+  {
+    description: 'a confirmed final score replaces a live calendar entry',
+    primary: { st: 2, live: true, hg: 1, ag: 0 },
+    daily: { matchStatus: 'FINISHED', homeScore: 2, matchMinute: '90+' },
+    expected: { status: 'FINISHED', matchLive: false, matchMinute: '90+', homeScore: 2, awayScore: 0 }
+  },
+  {
+    description: 'a stale live update cannot reopen a finished match',
+    primary: { st: 3, live: false, hg: 3, ag: 1 },
+    daily: { matchStatus: 'LIVE', homeScore: 2, matchMinute: '90+' },
+    expected: { status: 'FINISHED', matchLive: false, matchMinute: undefined, homeScore: 3, awayScore: 1 }
+  }
+];
+for (const { description, primary, daily, expected } of dailyStatusCases) {
+  test(description, async t => {
+    const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Moscow', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+    const historical = { ...goalFixture('goal-live'), kickoffUtc: `${today}T19:00:00+03:00`, matchStatus: 'LIVE', homeScore: 1, awayScore: 0, matchMinute: '10' };
+    const fallback = goalHandler();
+    const goal = await startMock((req, res) => {
+      const url = new URL(req.url, 'http://goal.test');
+      if (url.pathname === '/v1/fixtures') {
+        const current = url.searchParams.get('from') === url.searchParams.get('to');
+        return json(res, 200, { data: [{ ...historical, ...(current ? daily : {}) }] });
+      }
+      return fallback(req, res);
+    });
+    const flashscore = await startMock((req, res) => req.url === '/api/season' ? json(res, 200, { matches: [
+      { id: 'FS123456', h: 'din', a: 'zen', d: today, t: '19:00', r: 15, ...primary }
+    ] }) : flashscoreHandler()(req, res));
+    t.after(() => { goal.server.close(); flashscore.server.close(); });
+    const base = await startApp(t, { GOAL_API_KEY: 'test-key', GOAL_API_BASE: `${goal.url}/v1`, RPL_FLASHSCORE_PROXY_URL: flashscore.url });
+    const { fixtures } = await (await fetch(`${base}/api/rpl?season=2026`)).json();
+    assert.equal(fixtures.data.length, 1);
+    assert.equal(fixtures.data[0].id, 'FS123456');
+    assert.equal(fixtures.data[0].goalFixtureId, 'goal-live');
+    const match = fixtures.data[0];
+    assert.equal(match.matchStatus, expected.status);
+    for (const [key, value] of Object.entries(expected)) assert.equal(match[key], value, key);
   });
-  const flashscore = await startMock((req, res) => req.url === '/api/season' ? json(res, 200, { matches: [
-    { id: 'FS123456', h: 'din', a: 'zen', d: today, t: '19:00', r: 15, st: 1, live: false, hg: null, ag: null }
-  ] }) : flashscoreHandler()(req, res));
-  t.after(() => { goal.server.close(); flashscore.server.close(); });
-  const base = await startApp(t, { GOAL_API_KEY: 'test-key', GOAL_API_BASE: `${goal.url}/v1`, RPL_FLASHSCORE_PROXY_URL: flashscore.url });
-  const { fixtures } = await (await fetch(`${base}/api/rpl?season=2026`)).json();
-  assert.equal(fixtures.data.length, 1);
-  assert.equal(fixtures.data[0].id, 'FS123456');
-  assert.equal(fixtures.data[0].goalFixtureId, 'goal-live');
-  assert.equal(fixtures.data[0].matchStatus, 'LIVE');
-  assert.equal(fixtures.data[0].status, 'LIVE');
-  assert.equal(fixtures.data[0].matchLive, true);
-  assert.equal(fixtures.data[0].matchMinute, '90+');
-  assert.equal(fixtures.data[0].homeScore, 2);
-  assert.equal(fixtures.data[0].awayScore, 0);
-});
+}
 
 test('chronology supplements a goals-only endpoint with cards and substitutions from the full fixture', async t => {
   const score = { id:'g1',time:'55',type:'GOAL',homeScorer:'I. Petrov',homeScorerId:'111',score:'1 - 0' };

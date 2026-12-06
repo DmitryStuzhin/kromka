@@ -190,7 +190,7 @@ function mergeGoalFixtures(flashFixtures, goalFixtures, currentFixtures = []) {
       // Today's short-lived feed keeps scores and clocks fresh even when the season feed lags.
       const current = currentFixtures.find(row => String(row.id || row.fixtureId) === fixture.goalFixtureId);
       const status = current && goalStatusCategory(current.matchStatus || current.status);
-      if (status) {
+      if (status && (fixture.matchStatus !== 'FINISHED' || status === 'finished')) {
         fixture.matchStatus = status === 'finished' ? 'FINISHED' : 'LIVE';
         fixture.status = fixture.matchStatus;
         fixture.matchLive = status === 'live';
