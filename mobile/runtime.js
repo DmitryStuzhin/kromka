@@ -1,13 +1,10 @@
 import { App } from '@capacitor/app';
 import { Browser } from '@capacitor/browser';
 import { syncPushSelection, installPushSettings } from './push.js';
-import { installOfflineCache } from './offline-cache.js';
 
 const API = 'https://tokenapp.ru';
 window.kromkaApiUrl = value => new URL(value, API).href;
 window.kromkaNative = true;
-window.kromkaOfflineCache = installOfflineCache(API);
-window.kromkaInitialLoading = true;
 document.addEventListener('kromka:selection', syncPushSelection);
 document.addEventListener('kromka:data-ready', syncPushSelection);
 document.addEventListener('DOMContentLoaded', () => {

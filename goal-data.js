@@ -528,6 +528,7 @@
     button?.setAttribute('title', busy ? 'Обновляем данные' : 'Обновить данные');
     document.querySelector('.prototype-strip')?.classList.toggle('is-syncing', busy);
   }
+  const usesOfflineData = Boolean(window.kromkaNative || window.kromkaOfflineCache);
   let refreshPending = null;
   async function refresh({ quiet = false } = {}) {
     if (refreshPending) return refreshPending;
@@ -539,7 +540,7 @@
       window.kromkaOffline = false;
       window.kromkaOfflineSavedAt = Date.now();
       applyPayload(payload);
-      if (window.kromkaNative) {
+      if (usesOfflineData) {
         try { localStorage.setItem('kromka:offline-season', JSON.stringify({savedAt:Date.now(),payload})); } catch { /* Storage can be full or unavailable. */ }
         warmOfflineMedia();
       }
@@ -548,7 +549,7 @@
     refreshPending = request;
     try { return await request; }
     catch (error) {
-      if (window.kromkaNative && window.isLiveData) { window.kromkaOffline = true; setDataRibbon(true); }
+      if (usesOfflineData && window.isLiveData) { window.kromkaOffline = true; setDataRibbon(true); }
       throw error;
     }
     finally { if (refreshPending === request) refreshPending = null; setRefreshBusy(false); }
@@ -557,7 +558,7 @@
   window.isLiveData = false; window.goalLiveStreamState = 'idle'; window.apiRound = 13; window.rplSeason = '2026';
   window.rplClubKeyForName = (name) => keyFor(name, '');
   window.rplDataProvider = 'Flashscore'; window.rplStandingsProvider = 'Flashscore'; window.rplGoalApiConfigured = false;
-  if (window.kromkaNative) {
+  if (usesOfflineData) {
     try {
       const saved = JSON.parse(localStorage.getItem('kromka:offline-season') || 'null');
       if (saved?.payload && Number.isFinite(saved.savedAt)) {

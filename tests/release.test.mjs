@@ -94,6 +94,24 @@ test('public indexing and sitemap use only the validated configured domain',asyn
   assert.doesNotMatch(xml,/untrusted\.example/);
 });
 
+test('the web release loads the offline cache before the match data and precaches both scripts', async t => {
+  const base = await startServer(t);
+  const page = await fetch(base);
+  const policy = page.headers.get('content-security-policy');
+  assert.match(policy, /(?:^|; )img-src [^;]*\bblob:/);
+  assert.doesNotMatch(policy, /(?:^|; )script-src [^;]*\bblob:/);
+  const html = await page.text();
+  const cacheScript = html.match(/src="(\/assets\/offline-cache\.js\?[^"]+)"/)[1];
+  const dataScript = html.match(/src="(\/goal-data\.js\?[^"]+)"/)[1];
+  assert.ok(html.indexOf(cacheScript) < html.indexOf(dataScript));
+  assert.equal((await fetch(base + cacheScript)).status, 200);
+  const storage = await (await fetch(base + '/storage')).text();
+  assert.ok(storage.includes(cacheScript));
+  const worker = await (await fetch(base + '/service-worker.js')).text();
+  assert.ok(worker.includes(cacheScript));
+  assert.ok(worker.includes(dataScript));
+});
+
 function element(){return {hidden:false,disabled:false,textContent:'',listeners:{},addEventListener(kind,fn){this.listeners[kind]=fn},focus(){this.focused=true}}}
 test('storage controls require confirmation and erase only owned preferences or owned caches',async()=>{
   const script=await readFile(new URL('../assets/storage-controls.js',import.meta.url),'utf8');
