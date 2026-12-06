@@ -384,9 +384,13 @@ button:focus-visible, a:focus-visible, [tabindex]:focus-visible {
 .main.concept-table .standings tr.top-zone td:first-child {
   box-shadow: inset 3px 0 0 #55906d;
 }
-.main.concept-table .standings tr.bottom-zone td:first-child {
-  box-shadow: inset 3px 0 0 #d98173;
-}
+.table-legend { flex-wrap: wrap; row-gap: 5px; }
+.table-legend .legend-marker.playoff { background: #cf5962; }
+.table-legend .legend-marker.relegation { background: #a62232; }
+.standings tr.playoff-zone .pos { color: #861d2a; background: #fce8e9; }
+.standings tr.bottom-zone .pos { color: #fff; background: #a62232; }
+.main.concept-table .standings tr.playoff-zone .pos { color: #861d2a; font-weight: 700; }
+.main.concept-table .standings tr.bottom-zone .pos { color: #fff; font-weight: 700; }
 .main.concept-table .standings tr.selected-row { background: #f1f6f2; }
 .main.concept-table .last-five-cell { padding: 4px 5px; }
 .main.concept-table .last-five-results {

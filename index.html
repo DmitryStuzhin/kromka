@@ -15,7 +15,7 @@
   <meta name="apple-mobile-web-app-title" content="КРОМКА" />
   <script src="/assets/match-presentation.js?v=match-insights-ru-20261120b"></script>
   <script src="/assets/goal-insights.js?v=match-insights-ru-20261120b" defer></script>
-  <script src="/goal-data.js?v=chronology-ledger-20261120b" defer></script>
+  <script src="/goal-data.js?v=clubs-rounds-20261206" defer></script>
   <link rel="stylesheet" href="/assets/live-data.css?v=dynamo-crest-20261102b" />
   <link rel="stylesheet" href="/assets/ui-polish.css" />
   <script src="/assets/ui-polish.js" defer></script>
@@ -42,8 +42,8 @@
   <link rel="stylesheet" href="/assets/detail-screens.css" />
   <link rel="stylesheet" href="/assets/stat-charts.css" />
   <link rel="stylesheet" href="/assets/detail-data.css?v=football-goal-20261120" />
-  <link rel="stylesheet" href="/assets/concept-views.css?v=standings-columns-20261121" />
-  <link rel="stylesheet" href="/assets/matchday.css?v=club-match-design-20261120c" />
+  <link rel="stylesheet" href="/assets/concept-views.css?v=playoff-zones-20261206" />
+  <link rel="stylesheet" href="/assets/matchday.css?v=mobile-fit-20261206" />
 </head>
 <body>
 <div class="app" id="app">
@@ -186,7 +186,7 @@ function dateRail(){
   return `<div class="date-rail" role="group" aria-label="Дни недели">${calendarDates.map((iso,i)=>`<button class="date-chip ${selectedDate===iso?'active':''}" data-day="${i}" data-date="${iso}" aria-pressed="${selectedDate===iso}" aria-label="${formatCalendarDate(iso,{weekday:'long',day:'numeric',month:'long'})}${trackedDates.has(iso)?', играет отслеживаемый клуб':''}" ${today===iso?'aria-current="date"':''}><span class="day">${formatCalendarDate(iso,{weekday:'short'}).replace('.','')}</span><span class="num">${formatCalendarDate(iso,{day:'numeric'})}</span>${trackedDates.has(iso)?'<i class="tracked-day-dot" aria-hidden="true"></i>':''}</button>`).join('')}</div>`;
 }
 function miniTable(){return `<div class="mini-table"><div class="mini-table-head"><span>№</span><span>Клуб</span><span>И</span><span style="text-align:right">ОЧКИ</span></div>${standings.slice(0,4).map((r,i)=>`<div class="mini-row" data-club-row="${r[0]}"><span class="mini-pos">${i+1}</span><span class="mini-club">${clubBadge(r[0])}<span>${clubs[r[0]].short}</span></span><span>${r[1]}</span><span class="mini-points">${r[6]}</span></div>`).join('')}</div>`}
-let matchdayRange=false, matchdaySelection='';
+let matchdayRange=false, matchdaySelection='', selectedRound=0;
 const matchdayStar='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2.8 2.8 5.8 6.4.9-4.6 4.5 1.1 6.4-5.7-3-5.7 3 1.1-6.4-4.6-4.5 6.4-.9Z"/></svg>';
 const matchdayCalendar='<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M7 3v4m10-4v4M3 10h18"/></svg>';
 function fixtureKickoff(match){
@@ -203,35 +203,83 @@ function matchdayRow(match){
   const team=(key,side)=>`<span class="matchday-team ${side}">${side==='away'?clubBadge(key):''}<span>${escapeMarkup(clubs[key]?.short||clubs[key]?.name||'Клуб')}</span>${side==='home'?clubBadge(key):''}</span>`;
   return `<article class="matchday-row ${matchdaySelection===String(match.id)?'is-selected':''}${tracked?' is-tracked':''}${match.status==='live'?' is-live':''}" style="${window.rplMatchPresentation?.dualStyle(clubs[match.home],clubs[match.away])||''}"><button type="button" class="matchday-open" data-match="${id}"><span class="matchday-meta"><span class="matchday-clock ${match.status==='live'?'is-live':''}">${escapeMarkup(match.status==='live'?(minute||'В игре'):match.status==='finished'?'Завершён':kickoff||'Время уточняется')}</span>${tracked?'<span class="tracked-match-label">Мой клуб</span>':''}</span>${team(match.home,'home')}<span class="matchday-scores ${match.status==='soon'?'is-upcoming':''}" aria-label="${score.length?'Счёт '+score.join(':'):status}">${score.length?`<b>${score[0]}</b><span>:</span><b>${score[1]}</b>`:'—'}</span>${team(match.away,'away')}${window.rplMatchPresentation?.liveProgress(match)||''}</button><button type="button" class="matchday-star" data-fav-match="${id}" aria-pressed="${followed}" aria-label="${followed?'Убрать матч из избранного':'Добавить матч в избранное'}">${matchdayStar}</button></article>`;
 }
+function calendarRoundOptions() {
+  const rounds = new Map();
+  for (const match of matches) {
+    if (!Number.isInteger(match.round)) continue;
+    if (!rounds.has(match.round)) rounds.set(match.round, []);
+    rounds.get(match.round).push(match);
+  }
+  return [...rounds.entries()].sort(([a],[b]) => a - b).map(([number, rows]) => ({
+    number,
+    rows: rows.sort(compareMatchTimes),
+    upcoming: rows.some(match => match.status === 'soon' || match.status === 'live')
+  }));
+}
+function chooseMatchdayRound(value) {
+  const tour = calendarRoundOptions().find(option => option.number === Number(value));
+  selectedRound = tour?.number || 0;
+  matchdayRange = false;
+  filterClub = 'all';
+  matchScope = 'all';
+  if (tour) {
+    const first = tour.rows[0].dateKey;
+    setCalendarWeek(startOfWeek(first), first);
+  }
+  render();
+  document.getElementById('matchday-round')?.focus({preventScroll:true});
+}
+function roundControls(rounds, selected) {
+  if (!rounds.length) return '';
+  const upcoming = rounds.filter(option => option.upcoming);
+  const completed = rounds.filter(option => !option.upcoming);
+  const options = entries => entries.map(({number, rows}) =>
+    `<option value="${number}"${number === selected ? ' selected' : ''}>${number}-й тур · ${formatCalendarDate(rows[0].dateKey)}</option>`).join('');
+  const today = moscowDateKey();
+  const current = selected || rounds.filter(({rows}) => rows.some(match => match.dateKey <= today)).at(-1)?.number || 0;
+  const next = upcoming.find(({number, rows}) =>
+    number > current && rows.some(match => match.status === 'soon' && match.dateKey >= today));
+  return `<div class="matchday-round-controls">
+    <select id="matchday-round" aria-label="Выбрать тур"><option value="0">Календарь по датам</option>
+      ${upcoming.length ? `<optgroup label="Текущие и будущие туры">${options(upcoming)}</optgroup>` : ''}
+      ${completed.length ? `<optgroup label="Завершённые туры">${options(completed)}</optgroup>` : ''}
+    </select>
+    ${next ? `<button type="button" data-next-tour="${next.number}">${next.number}-й тур <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button>` : ''}
+  </div>`;
+}
 function matchdayPage(title){
   const iso=selectedDate, day=matches.filter(match=>match.dateKey===iso);
+  const options=calendarRoundOptions(), chosen=options.find(option=>option.number===selectedRound);
+  const grouped=Boolean(chosen || matchdayRange);
   const rounds=[...new Set(day.map(match=>match.round).filter(Number.isInteger))];
   const tour=rounds.length===1?rounds[0]:null;
-  const pool=matchdayRange?(tour?matches.filter(match=>match.round===tour):matches.filter(match=>calendarDates.includes(match.dateKey))):day;
+  const pool=chosen ? chosen.rows : matchdayRange?(tour?matches.filter(match=>match.round===tour):matches.filter(match=>calendarDates.includes(match.dateKey))):day;
   const visible=pool.filter(m=>(filterClub==='all'||m.home===filterClub||m.away===filterClub)
     &&(matchScope==='live'?m.status==='live':matchScope==='soon'?m.status==='soon':matchScope==='favorites'?matchIsFollowed(m):true))
     .sort((a,b)=>a.dateKey.localeCompare(b.dateKey)||(fixtureKickoff(a)||'99:99').localeCompare(fixtureKickoff(b)||'99:99'));
   const scopes=[['all','Все'],['live','В игре'],['favorites','Избранное']];
-  const rowGroups=matchdayRange?[...new Set(visible.map(match=>match.dateKey))]:[iso];
+  const rowGroups=grouped?[...new Set(visible.map(match=>match.dateKey))]:[iso];
   const dateLabel=(key)=>{const label=formatCalendarDate(key,{weekday:'short',day:'numeric',month:'long'});return label.charAt(0).toLocaleUpperCase('ru-RU')+label.slice(1)};
   const sections=rowGroups.map(key=>{
     const rows=visible.filter(match=>match.dateKey===key);
     const dayRounds=[...new Set(rows.map(match=>match.round).filter(Number.isInteger))];
-    const roundLabel=dayRounds.length===1?`${dayRounds[0]}-й тур`:!matchdayRange&&tour?`${tour}-й тур`:'РПЛ';
+    const roundLabel=dayRounds.length===1?`${dayRounds[0]}-й тур`:!grouped&&tour?`${tour}-й тур`:'РПЛ';
     return `<section class="matchday-group" aria-label="${escapeMarkup(dateLabel(key))}"><div class="matchday-band"><h2>${roundLabel}</h2><span>${escapeMarkup(dateLabel(key))}</span></div>${rows.length?rows.map(matchdayRow).join(''):`<p class="matchday-empty">${day.length?'По выбранным фильтрам матчей нет.':'На эту дату матчей нет.'}</p>`}</section>`;
   }).join('');
   const clubsFilter=Object.entries(clubs).map(([id,c])=>`<option value="${escapeMarkup(id)}" ${id===filterClub?'selected':''}>${escapeMarkup(c.short)}</option>`).join('');
-  return `<div class="matchday-page"><div class="matchday-heading"><h1>${title}</h1>${window.isLiveData?'':'<span class="matchday-demo">Демо</span>'}<label class="matchday-picker">${matchdayCalendar}<input type="date" id="matchday-date" aria-label="Выбрать дату матча" value="${iso}"></label></div>${weekControls()}${dateRail()}<div class="match-scope-row" role="group" aria-label="Фильтры матчей">${scopes.map(([key,label])=>`<button type="button" class="match-scope-chip ${matchScope===key?'active':''}" data-match-scope="${key}" aria-pressed="${matchScope===key}">${label}</button>`).join('')}</div>${matchdayRange?`<div class="matchday-tools"><label>Клуб <select id="matchday-club"><option value="all">Все клубы</option>${clubsFilter}</select></label><button type="button" data-match-scope="${matchScope==='soon'?'all':'soon'}" aria-pressed="${matchScope==='soon'}">Скоро</button></div>`:''}${sections||'<p class="matchday-empty">По выбранным фильтрам матчей нет.</p>'}<div class="matchday-foot"><span>Время московское</span><button type="button" data-matchday-range>${matchdayRange?'К выбранному дню':tour?'Матчи тура':'Матчи недели'} <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h17m-6-6 6 6-6 6"/></svg></button></div></div>`;
+  return `<div class="matchday-page"><div class="matchday-heading"><h1>${title}</h1>${window.isLiveData?'':'<span class="matchday-demo">Демо</span>'}<label class="matchday-picker">${matchdayCalendar}<input type="date" id="matchday-date" aria-label="Выбрать дату матча" value="${iso}"></label></div>${roundControls(options, chosen?.number)}${chosen ? '' : weekControls()+dateRail()}<div class="match-scope-row" role="group" aria-label="Фильтры матчей">${scopes.map(([key,label])=>`<button type="button" class="match-scope-chip ${matchScope===key?'active':''}" data-match-scope="${key}" aria-pressed="${matchScope===key}">${label}</button>`).join('')}</div>${grouped?`<div class="matchday-tools"><label>Клуб <select id="matchday-club"><option value="all">Все клубы</option>${clubsFilter}</select></label><button type="button" data-match-scope="${matchScope==='soon'?'all':'soon'}" aria-pressed="${matchScope==='soon'}">Скоро</button></div>`:''}${sections||'<p class="matchday-empty">По выбранным фильтрам матчей нет.</p>'}<div class="matchday-foot"><span>Время московское</span>${chosen ? '' : `<button type="button" data-matchday-range>${matchdayRange?'К выбранному дню':tour?'Матчи тура':'Матчи недели'} <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h17m-6-6 6 6-6 6"/></svg></button>`}</div></div>`;
 }
 function bindMatchday(){
+  document.getElementById('matchday-round')?.addEventListener('change', ({target}) => chooseMatchdayRound(target.value));
+  screen.querySelector('[data-next-tour]')?.addEventListener('click', ({currentTarget}) => chooseMatchdayRound(currentTarget.dataset.nextTour));
   if(window.isLiveData&&window.loadMatchInsights)screen.querySelectorAll('.matchday-open[data-match]').forEach(button=>{const match=matches.find(item=>String(item.id)===button.dataset.match);if(match?.status==='live')window.loadMatchInsights(match,{eventsOnly:true})});
   screen.querySelector('[data-open-schedule]')?.addEventListener('click',()=>{
     const today=moscowDateKey();setCalendarWeek(startOfWeek(today),today);
-    tab='matches';matchdayRange=false;filterClub='all';matchScope='all';render();window.scrollTo(0,0);
+    tab='matches';selectedRound=0;matchdayRange=false;filterClub='all';matchScope='all';render();window.scrollTo(0,0);
   });
   document.getElementById('matchday-date')?.addEventListener('change',({target})=>{
     if(!/^\d{4}-\d{2}-\d{2}$/.test(target.value))return;
-    matchdayRange=false;filterClub='all';if(matchScope==='soon')matchScope='all';setCalendarWeek(startOfWeek(target.value),target.value);render();
+    selectedRound=0;matchdayRange=false;filterClub='all';if(matchScope==='soon')matchScope='all';setCalendarWeek(startOfWeek(target.value),target.value);render();
   });
   screen.querySelector('[data-matchday-range]')?.addEventListener('click',()=>{
     matchdayRange=!matchdayRange;
@@ -330,7 +378,15 @@ function openComparisonPicker(side){
   }));
   sheet.querySelector('[data-compare-club][aria-pressed="true"], [data-compare-club]:not(:disabled)')?.focus({preventScroll:true});
 }
-function tablePage(){return `<div class="page-head"><div><div class="page-kicker">СЕЗОН 2026/27</div><h1 class="page-title">Таблица</h1></div><div class="page-date">ПОСЛЕ<br>11 ТУРОВ*</div></div><div class="table-bar"><div class="table-title">РПЛ</div><div class="table-snapshot">ОБЩАЯ<br>ТУРНИРНАЯ</div></div><div class="table-wrap"><table class="standings"><thead><tr><th style="width:31px">№</th><th style="text-align:left">КЛУБ</th><th style="width:31px">И</th><th style="width:40px">Р/М</th><th style="width:42px">О</th></tr></thead><tbody>${standings.map((r,i)=>`<tr class="${i<4?'top-zone':i>13?'bottom-zone':''} ${selectedClub===r[0]?'selected-row':''}" data-club-row="${r[0]}"><td class="pos">${i+1}</td><td class="club-cell"><div class="club-inline">${clubBadge(r[0])}<span class="club-name">${clubs[r[0]].short}</span></div></td><td>${r[1]}</td><td>${r[5]}</td><td class="points">${r[6]}</td></tr>`).join('')}</tbody></table><div class="table-legend"><span class="legend-item"><i class="legend-marker"></i>Верхняя группа</span><span class="legend-item"><i class="legend-marker relegation"></i>Зона вылета</span></div></div><p class="source-note">* Число матчей отличается у клубов. Данные — статичный снимок таблицы; не обновляются автоматически. Источник среза: <a href="https://www.championat.com/football/_russiapl/tournament/7096/table/" target="_blank" rel="noreferrer">Чемпионат.com</a>. Состав клубов сверяется с <a href="https://premierliga.ru/clubs/" target="_blank" rel="noreferrer">официальным сайтом РПЛ</a>.</p><div class="section-heading"><h2>Рядом в таблице</h2><span class="micro">ПО ОЧКАМ</span></div><div class="data-tile"><b>4 очка</b><span>между первым и пятым местом</span></div>${comparisonCard()}`}
+function standingZone(rank) {
+  if (rank === 13 || rank === 14) return 'playoff-zone';
+  if (rank === 15 || rank === 16) return 'bottom-zone';
+  return rank <= 4 ? 'top-zone' : '';
+}
+function standingsLegend() {
+  return `<div class="table-legend"><span class="legend-item"><i class="legend-marker"></i>Верхняя группа</span><span class="legend-item"><i class="legend-marker playoff"></i>13–14 · Стыки</span><span class="legend-item"><i class="legend-marker relegation"></i>15–16 · Вылет</span></div>`;
+}
+function tablePage(){return `<div class="page-head"><div><div class="page-kicker">СЕЗОН 2026/27</div><h1 class="page-title">Таблица</h1></div><div class="page-date">ПОСЛЕ<br>11 ТУРОВ*</div></div><div class="table-bar"><div class="table-title">РПЛ</div><div class="table-snapshot">ОБЩАЯ<br>ТУРНИРНАЯ</div></div><div class="table-wrap"><table class="standings"><thead><tr><th style="width:31px">№</th><th style="text-align:left">КЛУБ</th><th style="width:31px">И</th><th style="width:40px">Р/М</th><th style="width:42px">О</th></tr></thead><tbody>${standings.map((r,i)=>`<tr class="${standingZone(i+1)} ${selectedClub===r[0]?'selected-row':''}" data-club-row="${r[0]}"><td class="pos">${i+1}</td><td class="club-cell"><div class="club-inline">${clubBadge(r[0])}<span class="club-name">${clubs[r[0]].short}</span></div></td><td>${r[1]}</td><td>${r[5]}</td><td class="points">${r[6]}</td></tr>`).join('')}</tbody></table>${standingsLegend()}</div><p class="source-note">* Число матчей отличается у клубов. Данные — статичный снимок таблицы; не обновляются автоматически. Источник среза: <a href="https://www.championat.com/football/_russiapl/tournament/7096/table/" target="_blank" rel="noreferrer">Чемпионат.com</a>. Состав клубов сверяется с <a href="https://premierliga.ru/clubs/" target="_blank" rel="noreferrer">официальным сайтом РПЛ</a>.</p><div class="section-heading"><h2>Рядом в таблице</h2><span class="micro">ПО ОЧКАМ</span></div><div class="data-tile"><b>4 очка</b><span>между первым и пятым местом</span></div>${comparisonCard()}`}
 function clubProfilePage(roster){
   const key=selectedClub, club=clubs[key], index=standings.findIndex(row=>row[0]===key), record=standings[index];
   if(!club)return `<div class="matchday-page club-hub"><div class="matchday-heading"><h1>Мой клуб</h1></div><section class="club-onboarding"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 8 3v6c0 4.5-4.1 7.8-8 9-3.9-1.2-8-4.5-8-9V6z"/></svg><h2>С какой вы командой?</h2><p>Выберите любимый клуб. Его эмблема появится в шапке, а ближайшие матчи — в избранном.</p><button type="button" id="searchClubBtn">Выбрать клуб</button></section></div>`;
@@ -356,7 +412,7 @@ function clubProfilePage(roster){
 }
 function clubPage(){return clubProfilePage()}
 function render(){renderHeaderClub();const view={today:window.home||home,matches:window.matchesPage||matchesPage,favorites:window.favoritesPage||favoritesPage,table:window.tablePage||tablePage,club:window.clubPage||clubPage}[tab]||home;screen.innerHTML=view();screen.classList.remove('matchday-detail');document.querySelectorAll('.nav-item').forEach(b=>b.dataset.tab===tab?b.setAttribute('aria-current','page'):b.removeAttribute('aria-current'));document.querySelectorAll('.nav-item').forEach(b=>b.classList.toggle('active',b.dataset.tab===tab));bind()}
-function bind(){bindMatchday();document.querySelectorAll('[data-go]').forEach(b=>b.addEventListener('click',()=>{tab=b.dataset.go;if(tab==='club')selectedClub=myClubKey();render();window.scrollTo(0,0)}));document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>{window.closeMatchdayDetail?.();tab=b.dataset.tab;if(tab==='club')selectedClub=myClubKey();render();window.scrollTo(0,0)});document.querySelectorAll('[data-week-shift]').forEach(b=>b.addEventListener('click',()=>shiftCalendarWeek(b.dataset.weekShift)));document.querySelectorAll('[data-day]').forEach(b=>b.addEventListener('click',()=>{chooseCalendarDate(b.dataset.day);render();screen.querySelector('[data-day="'+selectedDay+'"]')?.focus({preventScroll:true});}));document.querySelectorAll('[data-match]').forEach(b=>b.addEventListener('click',e=>{if(e.target.closest('[data-fav-match]'))return;openMatch(b.dataset.match)}));document.querySelectorAll('[data-fav-match]').forEach(b=>b.addEventListener('click',e=>{e.stopPropagation();const id=String(b.dataset.favMatch);if(favoriteMatches.has(id))favoriteMatches.delete(id);else favoriteMatches.add(id);persistSet('temp-rpl:favorite-matches',favoriteMatches);showToast(favoriteMatches.has(id)?'Матч добавлен в избранное':'Матч удалён из избранного');render()}));document.querySelectorAll('[data-match-scope]').forEach(b=>b.addEventListener('click',()=>{matchScope=b.dataset.matchScope;render()}));document.querySelectorAll('[data-filter]').forEach(b=>b.addEventListener('click',()=>{filterClub=b.dataset.filter;render()}));document.querySelectorAll('[data-club-row]').forEach(b=>b.addEventListener('click',()=>{selectedClub=b.dataset.clubRow;tab='club';clubSection='обзор';render();window.scrollTo(0,0)}));document.querySelectorAll('[data-club-section]').forEach(b=>b.addEventListener('click',()=>{clubSection=b.dataset.clubSection;render()}));document.querySelectorAll('[data-favorite-club]').forEach(b=>b.addEventListener('click',()=>{let id=b.dataset.favoriteClub;if(favorites.has(id))favorites.delete(id);else favorites.add(id);persistSet('temp-rpl:favorite-clubs',favorites);showToast(favorites.has(id)?'Клуб добавлен в избранное':'Клуб удалён из избранного');render()}));document.querySelectorAll('[data-open-club]').forEach(b=>b.addEventListener('click',()=>{selectedClub=b.dataset.openClub;tab='club';clubSection='обзор';render();window.scrollTo(0,0)}));document.querySelector('[data-open-favorites-matches]')?.addEventListener('click',()=>{matchScope='favorites';filterClub='all';matchdayRange=false;tab='matches';const date=followedUpcoming()[0]?.dateKey||moscowDateKey();setCalendarWeek(startOfWeek(date),date);render();window.scrollTo(0,0)});document.querySelectorAll('[data-compare-slot]').forEach(button=>button.addEventListener('click',()=>openComparisonPicker(button.dataset.compareSlot)));document.querySelectorAll('[data-choose-my-club]').forEach(button=>button.addEventListener('click',()=>openSearch(true)));document.getElementById('searchClubBtn')?.addEventListener('click',()=>openSearch(true))}
+function bind(){bindMatchday();document.querySelectorAll('[data-go]').forEach(b=>b.addEventListener('click',()=>{tab=b.dataset.go;if(tab==='club')selectedClub=myClubKey();render();window.scrollTo(0,0)}));document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>{window.closeMatchdayDetail?.();tab=b.dataset.tab;if(tab==='club')selectedClub=myClubKey();render();window.scrollTo(0,0)});document.querySelectorAll('[data-week-shift]').forEach(b=>b.addEventListener('click',()=>shiftCalendarWeek(b.dataset.weekShift)));document.querySelectorAll('[data-day]').forEach(b=>b.addEventListener('click',()=>{chooseCalendarDate(b.dataset.day);render();screen.querySelector('[data-day="'+selectedDay+'"]')?.focus({preventScroll:true});}));document.querySelectorAll('[data-match]').forEach(b=>b.addEventListener('click',e=>{if(e.target.closest('[data-fav-match]'))return;openMatch(b.dataset.match)}));document.querySelectorAll('[data-fav-match]').forEach(b=>b.addEventListener('click',e=>{e.stopPropagation();const id=String(b.dataset.favMatch);if(favoriteMatches.has(id))favoriteMatches.delete(id);else favoriteMatches.add(id);persistSet('temp-rpl:favorite-matches',favoriteMatches);showToast(favoriteMatches.has(id)?'Матч добавлен в избранное':'Матч удалён из избранного');render()}));document.querySelectorAll('[data-match-scope]').forEach(b=>b.addEventListener('click',()=>{matchScope=b.dataset.matchScope;render()}));document.querySelectorAll('[data-filter]').forEach(b=>b.addEventListener('click',()=>{filterClub=b.dataset.filter;render()}));document.querySelectorAll('[data-club-row]').forEach(b=>b.addEventListener('click',()=>{selectedClub=b.dataset.clubRow;tab='club';clubSection='обзор';render();window.scrollTo(0,0)}));document.querySelectorAll('[data-club-section]').forEach(b=>b.addEventListener('click',()=>{clubSection=b.dataset.clubSection;render()}));document.querySelectorAll('[data-favorite-club]').forEach(b=>b.addEventListener('click',()=>{let id=b.dataset.favoriteClub;if(favorites.has(id))favorites.delete(id);else favorites.add(id);persistSet('temp-rpl:favorite-clubs',favorites);showToast(favorites.has(id)?'Клуб добавлен в избранное':'Клуб удалён из избранного');render()}));document.querySelectorAll('[data-open-club]').forEach(b=>b.addEventListener('click',()=>{selectedClub=b.dataset.openClub;tab='club';clubSection='обзор';render();window.scrollTo(0,0)}));document.querySelector('[data-open-favorites-matches]')?.addEventListener('click',()=>{matchScope='favorites';filterClub='all';selectedRound=0;matchdayRange=false;tab='matches';const date=followedUpcoming()[0]?.dateKey||moscowDateKey();setCalendarWeek(startOfWeek(date),date);render();window.scrollTo(0,0)});document.querySelectorAll('[data-compare-slot]').forEach(button=>button.addEventListener('click',()=>openComparisonPicker(button.dataset.compareSlot)));document.querySelectorAll('[data-choose-my-club]').forEach(button=>button.addEventListener('click',()=>openSearch(true)));document.getElementById('searchClubBtn')?.addEventListener('click',()=>openSearch(true))}
 function openMatch(id){modalMatch=matches.find(m=>m.id===id);let m=modalMatch,h=clubs[m.home],a=clubs[m.away];sheet.innerHTML=`<div class="sheet-handle"></div><div class="sheet-head"><div><h2>Матч-центр</h2><p>${m.date} · ${m.venue} · ДЕМО-ДАННЫЕ</p></div><button class="close-button" data-close>×</button></div><div class="match-card" style="cursor:default"><div class="match-top"><span class="match-round">ТУР ${m.round} · РПЛ</span>${statusText(m)}</div><div class="match-row"><div class="team-side">${clubBadge(m.home)}<span class="team-name">${h.short}</span></div><div class="score ${m.status==='soon'?'upcoming':''}">${m.score}</div><div class="team-side away"><span class="team-name">${a.short}</span>${clubBadge(m.away)}</div></div><div class="match-foot"><span class="venue">${m.venue}</span><span>СЧЁТ: ПРИМЕР</span></div></div><div class="section-heading"><h2>События</h2><span class="micro">${m.events.length?m.events.length+' ЭПИЗОДА':'НЕТ СОБЫТИЙ'}</span></div>${m.events.length?m.events.map(e=>`<div class="event-row"><span class="event-time">${e[0]}</span><span class="event-main">${e[1]}</span><span class="event-side">${e[2]}</span></div>`).join(''):`<div class="empty-note">Лента событий появится после подключения лицензированного live-провайдера.</div>`}<div class="section-heading"><h2>Цифры матча</h2><span class="micro">${m.status==='soon'?'ОЖИДАНИЕ':'МАКЕТ'}</span></div><div class="stats-block">${m.stats.map(s=>`<div class="stat-row"><span>${s[1]}</span><div><div class="stat-label">${s[0]}</div><div class="stat-track"><div class="stat-fill" style="width:${s[1]+s[2]?(s[1]/(s[1]+s[2])*100):50}%"></div></div></div><span>${s[2]}</span></div>`).join('')}</div><div class="empty-note">Это интерактивный макет, не трансляция. В релизе события должны поступать от лицензированного поставщика.</div>`;openOverlay()}
 function openSearch(follow=false){
   sheet.innerHTML=`<div class="sheet-handle"></div><div class="sheet-head"><div><h2>${follow?'Мой клуб':'Клубы РПЛ'}</h2><p>${follow?'Выберите клуб, чтобы следить за его матчами':'Найдите клуб в таблице РПЛ'}</p></div><button class="close-button" aria-label="Закрыть" data-close>×</button></div><input class="search-input" id="clubSearch" placeholder="Название или город" aria-label="Найти клуб" autocomplete="off"><div class="search-results ${follow?'club-picker-grid':''}" id="searchResults">${leagueClubIds().map(id=>`<button class="search-result ${follow&&id===myClubKey()?'is-favorite':''}" data-pick-club="${escapeMarkup(id)}" ${follow?`aria-pressed="${id===myClubKey()}"`:''}>${clubBadge(id)}<span>${escapeMarkup(clubs[id].short)}<small>${escapeMarkup(clubs[id].city)}</small></span></button>`).join('')}</div>`;

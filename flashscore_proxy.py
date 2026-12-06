@@ -261,7 +261,7 @@ def _int(v):
         return None
 
 
-def squads():
+def squads(team=None):
     league_tid = None
     try:
         for _, data in initial_feeds(page(LEAGUE + "results/", ttl=600)):
@@ -300,7 +300,7 @@ def squads():
 
     allp, coaches = [], []
     with ThreadPoolExecutor(6) as ex:
-        for pl, c in ex.map(one, TEAMS):
+        for pl, c in ex.map(one, (team,) if team else TEAMS):
             allp += pl
             if c:
                 coaches.append(c)
@@ -490,7 +490,10 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/season":
                 return self._send(200, season(full=q.get("full", ["0"])[0] == "1"))
             if path == "/api/squads":
-                return self._send(200, squads())
+                team = q.get("team", [None])[0]
+                if team and team not in TEAMS:
+                    return self._send(404, {"error": "unknown team"})
+                return self._send(200, squads(team))
             m = re.fullmatch(r"/api/match/([A-Za-z0-9]+)", path)
             if m:
                 return self._send(200, match(m.group(1)))

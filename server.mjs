@@ -62,8 +62,8 @@ let persistentCacheLoad;
 let persistentCacheWrite = Promise.resolve();
 const liveStreamClients = new Set();
 let flashscoreProxyProcess = null;
-let flashscoreSquadsCache = { at: 0, players: [] };
-let flashscoreSquadsPending;
+const flashscoreSquadsCache = new Map();
+const flashscoreSquadsPending = new Map();
 const playerDetails = new Map();
 const playerDetailPending = new Map();
 const knownLineupPlayers = new Map();
@@ -148,16 +148,26 @@ async function flashscoreGet(endpoint) {
   if (!response.ok) throw new Error(`Flashscore proxy returned ${response.status}`);
   return response.json();
 }
-async function flashscoreSquadPlayers() {
-  if (flashscoreSquadsCache.players.length && Date.now() - flashscoreSquadsCache.at < 30 * 60_000) return flashscoreSquadsCache.players;
-  if (!flashscoreSquadsPending) {
-    flashscoreSquadsPending = flashscoreGet('/api/squads').then(payload => {
-      if (!Array.isArray(payload?.players)) throw new Error('Flashscore proxy returned an invalid squads payload');
-      flashscoreSquadsCache = { at: Date.now(), players: payload.players };
-      return payload.players;
-    }).finally(() => { flashscoreSquadsPending = null; });
+async function flashscoreSquadPlayers(code = '') {
+  const cached = flashscoreSquadsCache.get(code) || flashscoreSquadsCache.get('');
+  if (cached?.players.length && Date.now() - cached.at < 30 * 60_000) {
+    return code ? cached.players.filter(player => player.t === code) : cached.players;
   }
-  return flashscoreSquadsPending;
+  if (!flashscoreSquadsPending.has(code)) {
+    const endpoint = code ? `/api/squads?team=${encodeURIComponent(code)}` : '/api/squads';
+    const request = flashscoreGet(endpoint).then(payload => {
+      if (!Array.isArray(payload?.players)) throw new Error('Flashscore proxy returned an invalid squads payload');
+      const players = code ? payload.players.filter(player => player.t === code) : payload.players;
+      if (players.length) flashscoreSquadsCache.set(code, { at: Date.now(), players });
+      return players;
+    }).finally(() => flashscoreSquadsPending.delete(code));
+    flashscoreSquadsPending.set(code, request);
+  }
+  return flashscoreSquadsPending.get(code);
+}
+async function flashscoreFixtureSquads(fixture) {
+  const codes = [fixture.homeTeamId, fixture.awayTeamId].map(id => FLASH_TEAM_BY_GOAL_ID.get(id)).filter(Boolean);
+  return (await Promise.all(codes.map(code => flashscoreSquadPlayers(code).catch(() => [])))).flat();
 }
 function dateKeyOf(value) {
   const raw = String(value ?? '');
@@ -180,6 +190,12 @@ function sameFixtureTeamsAndDay(first, second) {
   const day = item => dateKeyOf(item.kickoffUtc || item.kickoff_utc || item.matchDate || item.kickoff || item.date || '');
   const firstDay = day(first), secondDay = day(second);
   return Boolean(firstDay && secondDay && Math.abs(Date.parse(`${firstDay}T12:00:00Z`) - Date.parse(`${secondDay}T12:00:00Z`)) <= 86_400_000);
+}
+function fixtureRound(fixture) {
+  const value = fixture.matchRound ?? fixture.round ?? fixture.matchday ?? fixture.week;
+  const label = value && typeof value === 'object' ? value.number ?? value.matchday ?? value.round ?? value.name : value;
+  const round = Number(String(label ?? '').trim().match(/^(?:(?:round|matchday|тур)\s*[-: ]?\s*)?(\d{1,2})$/iu)?.[1]);
+  return round >= 1 && round <= 30 ? round : null;
 }
 function mergeGoalFixtures(flashFixtures, goalFixtures, currentFixtures = []) {
   const rows = fixtureRowsOf(goalFixtures);
@@ -214,12 +230,7 @@ function mergeGoalFixtures(flashFixtures, goalFixtures, currentFixtures = []) {
         const awayScore = goalScoreNumber(current.awayScore ?? current.awayTeamScore);
         if (homeScore !== null && awayScore !== null) Object.assign(fixture, { homeScore, awayScore });
       }
-      if (fixture.matchRound == null) {
-        const value = goal.matchRound ?? goal.round ?? goal.matchday ?? goal.week;
-        const label = value && typeof value === 'object' ? value.number ?? value.matchday ?? value.round ?? value.name : value;
-        const round = Number(String(label ?? '').trim().match(/^(?:(?:round|matchday|тур)\s*[-: ]?\s*)?(\d{1,2})$/iu)?.[1]);
-        if (round >= 1 && round <= 30) fixture.matchRound = round;
-      }
+      fixture.matchRound ??= fixtureRound(goal);
     }
   }
   // Keep primary IDs for existing matches; add fixtures absent from the primary calendar.
@@ -228,6 +239,10 @@ function mergeGoalFixtures(flashFixtures, goalFixtures, currentFixtures = []) {
     const teams = teamIdsOfFixture(goal);
     if (!id || !teams.home || !teams.away) continue;
     if (flashFixtures.some(fixture => String(fixture.id) === id || fixture.goalFixtureId === id || sameFixtureTeamsAndDay(fixture, goal))) continue;
+    // The secondary calendar can invert home and away. Keep the primary fixture
+    // when it already lists these teams against each other in this round.
+    const round = fixtureRound(goal);
+    if (round && flashByPair.get(`${teams.away}:${teams.home}`)?.some(fixture => fixtureRound(fixture) === round)) continue;
     flashFixtures.push({ ...goal, provider: 'GOAL API' });
   }
 }
@@ -706,7 +721,7 @@ async function enrichLineups(payload, fixture) {
   const allAssignments = new Map();
   const profileIds = new Map();
   const clubPlayers = FLASHSCORE_ENABLED && sideSpecs.some(side => collectLineupPlayers(root[side.key]).length)
-    ? await flashscoreSquadPlayers().catch(() => []) : [];
+    ? await flashscoreFixtureSquads(fixture) : [];
   let applied = 0;
   for (const side of sideSpecs) {
     const lineupPlayers = collectLineupPlayers(root[side.key]);
@@ -907,7 +922,7 @@ async function lineupWithPrediction(payload, fixture) {
   if (!canPredict(fixture) || !FLASHSCORE_ENABLED) return payload;
   const missing = ['home', 'away'].filter(side => !hasLineupTeam(lineupTeamOf(payload, side)));
   if (!missing.length) return payload;
-  const players = await flashscoreSquadPlayers().catch(() => []);
+  const players = await flashscoreFixtureSquads(fixture);
   const prediction = { provider: 'Flashscore', basis: 'season-league-minutes' };
   await Promise.all(missing.map(async side=>{
     const teamId=fixture[side+'TeamId'];
@@ -942,7 +957,7 @@ async function goalMatchDataFor(fixtureId, fixture, resource, ttl) {
     ...eventRecords(detail, context)
   ] }, context);
   if (FLASHSCORE_ENABLED && rows.some(row => row.playerId || row.playerInId || row.playerOutId)) {
-    const players = await flashscoreSquadPlayers().catch(() => []);
+    const players = await flashscoreFixtureSquads(fixture);
     const lineups = Array.isArray(detail.lineups) ? detail.lineups : [];
     const localPlayer = (value, id, side) => {
       const name = typeof value === 'string' ? value : value?.name || '';
@@ -1014,7 +1029,7 @@ async function playerProfile(teamId, url) {
   const id = url.searchParams.get('id') || '';
   const name = (url.searchParams.get('name') || '').slice(0, 120);
   const number = url.searchParams.get('number') || '';
-  const squad = await flashscoreSquadPlayers().catch(() => null);
+  const squad = await flashscoreSquadPlayers(code).catch(() => null);
   const team = (squad || []).filter(player => player.t === code);
   let row = team.find(player => player.id === id);
   if (!row && !flashscorePortraitPath(id)) row = matchSquadPlayer(team, name, number);
@@ -1212,7 +1227,7 @@ const server = http.createServer(async (req, res) => {
     const flashscoreTeamCode = FLASH_TEAM_BY_GOAL_ID.get(teamId);
     if (FLASHSCORE_ENABLED && flashscoreTeamCode) {
       try {
-        const proxyRoster = flashscoreRoster(await flashscoreSquadPlayers(), flashscoreTeamCode);
+        const proxyRoster = flashscoreRoster(await flashscoreSquadPlayers(flashscoreTeamCode), flashscoreTeamCode);
         if (!proxyRoster.data.length) throw new Error('Primary squad is empty');
         let merged = { ...proxyRoster, data: uniquePlayers(proxyRoster.data) };
         if (GOAL_API_KEY) {
@@ -1245,7 +1260,7 @@ const server = http.createServer(async (req, res) => {
       try {
         const [matchPayload, players] = await Promise.all([
           flashscoreGet(`/api/match/${encodeURIComponent(fixture.flashscoreMatchId || fixtureId)}`),
-          flashscoreSquadPlayers().catch(() => [])
+          flashscoreFixtureSquads(fixture)
         ]);
         flashscoreLineups = flashscoreMatchLineups(matchPayload, fixture, rosterMapForFixture(players, fixture));
         const direct = ['home', 'away'].map(side => cleanLineupTeam(lineupTeamOf(flashscoreLineups, side)));
@@ -1299,7 +1314,7 @@ const server = http.createServer(async (req, res) => {
       try {
         const [matchPayload, players] = await Promise.all([
           flashscoreGet(`/api/match/${encodeURIComponent(fixture.flashscoreMatchId || fixtureId)}`),
-          flashscoreSquadPlayers().catch(() => [])
+          flashscoreFixtureSquads(fixture)
         ]);
         const rosterById = rosterMapForFixture(players, fixture);
         flashscoreData = resource === 'events'

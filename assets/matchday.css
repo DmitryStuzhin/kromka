@@ -7,18 +7,36 @@
   --matchday-tint: #deebff;
   --matchday-line: #d9dfe8;
   --matchday-inset: clamp(13px, 4vw, 19px);
+  --kromka-safe-top: max(env(safe-area-inset-top, 0px), var(--safe-area-inset-top, 0px));
+  --kromka-safe-right: max(env(safe-area-inset-right, 0px), var(--safe-area-inset-right, 0px));
+  --kromka-safe-bottom: max(env(safe-area-inset-bottom, 0px), var(--safe-area-inset-bottom, 0px));
+  --kromka-safe-left: max(env(safe-area-inset-left, 0px), var(--safe-area-inset-left, 0px));
 }
 
 html, body { background: #cbd6e3; }
+.app { inline-size: 100%; min-inline-size: 0; padding-bottom: calc(90px + var(--kromka-safe-bottom)); }
+.app > .main { min-inline-size: 0; max-inline-size: 100%; }
+.app .sheet {
+  max-height: min(calc(100dvh - var(--kromka-safe-top) - 16px), 780px);
+  padding-inline: max(18px, var(--kromka-safe-left)) max(18px, var(--kromka-safe-right));
+  padding-bottom: calc(25px + var(--kromka-safe-bottom));
+}
 .app > .topbar {
-  height: 45px;
-  padding: 0 var(--matchday-inset);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 44px;
+  gap: 4px;
+  height: calc(48px + var(--kromka-safe-top));
+  padding: var(--kromka-safe-top) max(8px, var(--kromka-safe-right)) 0 max(var(--matchday-inset), var(--kromka-safe-left));
   color: #fff;
   background: var(--matchday-navy);
   border: 0;
 }
 .app:has(.matchday-detail) > .topbar { display: none; }
+.app > .main.matchday-detail { padding-top: var(--kromka-safe-top); }
 .topbar .brand { min-width: 0; gap: 10px; }
+.topbar .top-actions { min-width: 0; justify-content: center; }
+.topbar #headerClub { flex: 0 0 auto; }
+.topbar #headerClub[hidden] { display: none; }
 .matchday-mark {
   display: inline-block;
   width: 21px;
@@ -29,10 +47,13 @@ html, body { background: #cbd6e3; }
 }
 .topbar .brand-word {
   color: inherit;
-  font: 800 20px/1 var(--body);
+  font: 800 clamp(16px, 5vw, 20px)/1 var(--body);
   letter-spacing: 0;
 }
 .topbar .brand-caption {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   padding-left: 11px;
   border-left: 1px solid #7990b4;
   color: #edf3ff;
@@ -40,12 +61,13 @@ html, body { background: #cbd6e3; }
   white-space: nowrap;
   letter-spacing: 0;
 }
-.topbar .icon-button { width: 44px; height: 44px; color: inherit; }
+.topbar .icon-button { flex: 0 0 44px; width: 44px; height: 44px; color: inherit; touch-action: manipulation; }
+.topbar .icon-button:focus-visible { outline: 2px solid #fff; outline-offset: -3px; }
 .topbar .icon-button:hover { background: #ffffff16; }
 .topbar .icon-button svg { width: 22px; height: 22px; }
 .app .bottom-nav {
-  height: calc(63px + env(safe-area-inset-bottom));
-  padding: 0 0 env(safe-area-inset-bottom);
+  height: calc(63px + var(--kromka-safe-bottom));
+  padding: 0 var(--kromka-safe-right) var(--kromka-safe-bottom) var(--kromka-safe-left);
   grid-template-columns: repeat(5, minmax(0, 1fr));
   background: #fff;
   border-color: var(--matchday-line);
@@ -122,6 +144,36 @@ html, body { background: #cbd6e3; }
 .matchday-picker input { position: absolute; inset: 0; width: 100%; height: 100%; min-width: 0; padding: 0; opacity: 0; cursor: pointer; }
 .matchday-picker input::-webkit-calendar-picker-indicator { position: absolute; inset: 0; width: auto; height: auto; margin: 0; padding: 0; cursor: pointer; }
 .matchday-picker:focus-within { outline: 2px solid var(--matchday-blue); outline-offset: -4px; }
+.matchday-round-controls {
+  display: flex;
+  gap: 8px;
+  padding: 4px var(--matchday-inset) 12px;
+}
+.matchday-round-controls :is(select, button) {
+  min-height: 44px;
+  border: 1px solid var(--matchday-line);
+  border-radius: 6px;
+  font: 600 14px/1.2 var(--body);
+}
+.matchday-round-controls select {
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: 100%;
+  padding: 0 8px;
+  color: var(--matchday-ink);
+  background: #fff;
+}
+.matchday-round-controls button {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 4px;
+  padding: 0 8px;
+  color: var(--matchday-blue);
+  background: var(--matchday-tint);
+}
+.matchday-round-controls svg { width: 14px; fill: none; stroke: currentColor; stroke-width: 2; }
+.matchday-round-controls select:focus-visible { outline: 2px solid var(--matchday-blue); outline-offset: 2px; }
 .main .matchday-page .week-controls {
   display: grid;
   grid-template-columns: 44px 1fr 44px;

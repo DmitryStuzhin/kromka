@@ -78,7 +78,7 @@ function flashscoreHandler({ unavailable = false, emptyMatchData = false, comple
       { id: 'FS123456', h: 'din', a: 'zen', d: '2026-11-10', t: '19:00', r: null, st: 3, live: false, hg: 3, ag: 2 },
       { id: 'FS123457', h: 'din', a: 'zen', d: '2026-11-20', t: '20:00', r: 15, st: 1, live: false, hg: null, ag: null }
     ] });
-    if (req.url === '/api/squads') return json(res, 200, { players: [
+    if (req.url.split('?')[0] === '/api/squads') return json(res, 200, { players: [
       { id: 'ivan-petrov/AbCd1234', n: 'Иван Петров', t: 'din', p: 'FW', no: 10, age: 21 },
       { id: 'zenit-player/AbCd1235', n: 'Павел Сидоров', t: 'zen', p: 'GK', no: 1, age: 24 }
     ] });
@@ -115,6 +115,30 @@ function goalHandler({ emptyLineups = false, fullHistory = false } = {}) {
     return json(res, 404, { error: 'not found', path: url.pathname });
   };
 }
+
+test('the spring calendar retains the home team from Flashscore and omits the reversed GOAL fixture', async (t) => {
+  const flash = await startMock((req, res) => json(res, 200, { stage: 'stage-2026', count: 2, matches: [
+    { id: 'FS123456', h: 'din', a: 'zen', d: '2026-11-10', t: '19:00', r: 14, st: 3, hg: 3, ag: 2 },
+    { id: 'FS123458', h: 'zen', a: 'din', d: '2027-02-27', t: '19:00', r: 18, st: 1 }
+  ] }));
+  const goal = await startMock((req, res) => {
+    if (req.url.startsWith('/v1/fixtures?')) return json(res, 200, { data: [
+      goalFixture(),
+      { ...goalFixture('reversed'), kickoffUtc: '2027-02-27', matchRound: '18', matchStatus: 'SCHEDULED', homeScore: null, awayScore: null }
+    ] });
+    return goalHandler()(req, res);
+  });
+  t.after(() => { flash.server.close(); goal.server.close(); });
+  const baseUrl = await startApp(t, {
+    GOAL_API_KEY: 'test-key', GOAL_API_BASE: `${goal.url}/v1`, RPL_FLASHSCORE_PROXY_URL: flash.url
+  });
+  const season = await (await fetch(`${baseUrl}/api/rpl?season=2026`)).json();
+  assert.deepEqual(season.fixtures.data.map(fixture => fixture.id), ['FS123456', 'FS123458']);
+  const spring = season.fixtures.data[1];
+  assert.equal(spring.matchRound, 18);
+  assert.equal(spring.homeTeamId, ZENIT_ID);
+  assert.ok(!spring.goalFixtureId);
+});
 
 test('Flashscore supplies fixtures and match data while GOAL supplies standings, live IDs, and missing roster/lineup fields', async (t) => {
   const flashscore = await startMock(flashscoreHandler());
@@ -213,7 +237,7 @@ test('forecast recovers precise roles from remembered historical fixture IDs and
   const players=Array.from({length:11},(_,i)=>({id:`player-${i}/AbCd${String(i).padStart(4,'0')}`,n:`Футболист ${i}`,t:'din',p:i?'DF':'GK',no:i+1,age:24,lg:[11,900-i]}));
   const visited=[];
   const flashscore=await startMock((req,res)=>{
-    if(req.url==='/api/squads')return json(res,200,{players});
+    if(req.url.split('?')[0]==='/api/squads')return json(res,200,{players});
     return flashscoreHandler({unavailable:true})(req,res);
   });
   const goal=await startMock((req,res)=>{
@@ -259,7 +283,7 @@ test('player profile keeps league and all-competition totals separate and reject
   const id = 'ivan-petrov/AbCd1234';
   let detailRequests = 0;
   const flashscore = await startMock((req, res) => {
-    if (req.url === '/api/squads') return json(res, 200, { players: [
+    if (req.url.split('?')[0] === '/api/squads') return json(res, 200, { players: [
       { id, n: 'Иван Петров', t: 'din', p: 'FW', no: 10, lg: [4, 110, 1, null, 0, 0], tot: [6, 230, 2, 1, 1, 0] }
     ] });
     if (req.url === `/api/player/${id}`) {
