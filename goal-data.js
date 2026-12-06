@@ -326,7 +326,7 @@
   }
   function warmOfflineMedia() {
     const cache = window.kromkaOfflineCache;
-    if (!cache || !navigator.onLine) return;
+    if (!cache || !window.isLiveData || !navigator.onLine) return;
     function warmOnce(key, action) {
       if (Date.now() - (warmed.get(key) || 0) < 15 * 60_000) return;
       warmed.set(key, Date.now());
@@ -577,7 +577,10 @@
   if (window.kromkaInitialLoading) setTimeout(finishInitialLoad, 3200);
   if (window.kromkaOfflineCache) {
     document.addEventListener('kromka:selection', warmOfflineMedia);
-    window.addEventListener('online', warmOfflineMedia);
+    window.addEventListener('online', () => {
+      warmed.clear();
+      refresh({ quiet: true }).catch(() => setDataRibbon(true));
+    });
   }
   window.refreshGoalData = () => refresh().catch(() => showToast(window.isLiveData ? 'Не удалось обновить данные' : 'Источники данных недоступны; показано демо'));
   apiFetch('/api/status', { cache: 'no-store' }).then((r) => r.ok ? r.json() : ({ configured: false })).then((status) => {
