@@ -59,8 +59,9 @@ test('player cards in GOAL rosters and lineups expose only provider fields to th
   assert.match(details, /new URLSearchParams\(\{ id: player.id/);
 });
 
-test('season fixture history uses July-to-next-month range, 100-item pages, and reports capped history', () => {
+test('season fixture history covers July through June, uses 100-item pages, and reports capped history', () => {
   assert.match(server, /const from = `\$\{season\}-07-01`/);
+  assert.ok(server.includes('const to = `${Number(season) + 1}-06-30`;'));
   assert.match(server, /const pageSize = 100/);
   assert.match(server, /offset: String\(offset\)/);
   assert.match(server, /for \(let page = 0; page < 12; page \+= 1\)/);

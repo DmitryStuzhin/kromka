@@ -100,11 +100,14 @@ function goalHandler({ emptyLineups = false, fullHistory = false } = {}) {
     }
     if (url.pathname === '/v1/leagues/cmr77dvua00a4rx061d2jre7p/standings') return json(res, 200, goalStandings());
     if (url.pathname === `/v1/teams/${DYNAMO_ID}/players`) return json(res, 200, { data: [
-      { id: 'goal-player-1', name: 'Иван Петров', number: 10, type: 'Forwards', age: 21, image: 'https://media.goal-api.com/players/ivan.png' },
-      { id: 'goal-player-2', name: 'Сергей Иванов', number: 7, type: 'Midfielders', age: 25 }
+      { id: 'goal-player-1', name: 'Иван Петров', number: 10, type: 'Forwards', age: 21, image: 'https://media.goal-api.com/badges/players/100_ivan.png' },
+      { id: 'goal-player-2', name: 'Сергей Иванов', number: 7, type: 'Midfielders', age: 25 },
+      { id: 'former-player', name: 'Former Player', number: 10 },
+      { id: 'coach', name: 'Former Coach' }
     ] });
     if (url.pathname === '/v1/fixtures/goalfixture1/lineups') return json(res, 200, emptyLineups ? { data: { home: {}, away: {} } } : { data: {
-      home: { formation: '4-3-3', startingLineups: [{ name: 'Иван Петров', number: 10, playerPosition: 'Forwards' }] },
+      home: { formation: '4-3-3', startingLineups: [{ name: 'Иван Петров', number: 10, playerPosition: 'Forwards' }],
+        substitutes: [{ lineupPlayer: 'Ivan Petrov', lineupNumber: 10 }] },
       away: { formation: '4-4-2', startingLineups: [] }
     } });
     if (url.pathname === '/v1/fixtures/goalfixture1/events') return json(res, 200, { data: [{ minute: 55, type: 'Гол', player: { name: 'Иван Петров' } }] });
@@ -149,6 +152,7 @@ test('Flashscore supplies fixtures and match data while GOAL supplies standings,
   const lineups = await lineupResponse.json();
   assert.equal(lineups.provider, 'GOAL API');
   assert.equal(lineups.data.home.startingLineups[0].name, 'Иван Петров');
+  assert.equal(lineups.data.home.substitutes.length, 0);
   assert.equal(lineups.prediction, undefined);
 
   const rosterResponse = await fetch(`${baseUrl}/api/teams/${DYNAMO_ID}/players`);
@@ -156,8 +160,9 @@ test('Flashscore supplies fixtures and match data while GOAL supplies standings,
   const roster = await rosterResponse.json();
   assert.equal(roster.provider, 'Flashscore');
   assert.equal(roster.data[0].portraitSource, 'GOAL API');
-  assert.equal(roster.data[0].image, 'https://media.goal-api.com/players/ivan.png');
-  assert.ok(roster.data.some((player) => player.name === 'Сергей Иванов' && player.number === 7));
+  assert.match(roster.data[0].image, /^\/api\/player-portraits\/cdn-portrait-[a-f0-9]{16}\/[a-f0-9]{8}$/);
+  assert.deepEqual(roster.data.map(player => player.name), ['Иван Петров']);
+  assert.equal((await fetch(baseUrl + '/api/player-portraits/cdn-portrait-unknown/12345678')).status, 404);
 });
 
 test('GOAL fills match resources missing from Flashscore while keeping source labels', async (t) => {

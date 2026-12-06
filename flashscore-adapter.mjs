@@ -1,4 +1,5 @@
 import './assets/lineup-layout.js';
+import { uniquePlayers } from './player-identity.mjs';
 const TEAMS = Object.freeze({
   din: { id: 'cmr7uolsy8mghrx06jog9s5dt', name: 'Dynamo Moscow' },
   zen: { id: 'cmr7uolst8mgfrx06mqhdh3qs', name: 'Zenit Saint Petersburg' },
@@ -286,7 +287,8 @@ export function predictFlashscoreLineup(players, teamCode, preferred = []) {
     if (existing && (existing.minutes > minutes || (existing.minutes === minutes && existing.p.localeCompare(p.p) <= 0))) continue;
     byId.set(id, { ...p, id, minutes });
   }
-  for (const p of byId.values()) groups[p.p].push(p);
+  const ranked = [...byId.values()].sort((a, b) => b.minutes - a.minutes);
+  for (const p of uniquePlayers(ranked)) groups[p.p].push(p);
   for (const group of Object.values(groups)) group.sort((a, b) => b.minutes - a.minutes || (intOrNull(b.lg[0]) || 0) - (intOrNull(a.lg[0]) || 0) || a.id.localeCompare(b.id));
   const shape = [...preferred, '4-3-3', '4-4-2', '4-2-3-1'].map(formationLines).find(lines => {
     if (!lines) return false;
@@ -304,9 +306,10 @@ export function predictFlashscoreLineup(players, teamCode, preferred = []) {
 
 export function predictPositionedLineup(players, teamCode, preferred, observations) {
   const layout = globalThis.rplLineupLayout;
-  const candidates = (Array.isArray(players) ? players : []).filter(p =>
+  const eligible = (Array.isArray(players) ? players : []).filter(p =>
     p.t === teamCode && p.id && p.n && Array.isArray(p.lg) && intOrNull(p.lg[1]) > 0 && observations.has(p.id)
-  ).sort((a,b)=>String(a.id).localeCompare(String(b.id)));
+  ).sort((a, b) => b.lg[1] - a.lg[1] || String(a.id).localeCompare(String(b.id)));
+  const candidates = uniquePlayers(eligible).sort((a,b)=>String(a.id).localeCompare(String(b.id)));
   for (const formation of [...new Set(preferred)]) {
     const slots = layout.slots(formation);
     if(slots.length!==11 || candidates.length<11) continue;

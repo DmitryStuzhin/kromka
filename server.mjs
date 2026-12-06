@@ -1,5 +1,6 @@
 import http from 'node:http';
 import './assets/goal-insights.js';
+import { nameTokens, uniquePlayers, playerNameKey, samePlayer } from './player-identity.mjs';
 import { release, releaseIssues } from './release-config.mjs';
 import { legalRoutes, renderLegalPage } from './legal-pages.mjs';
 import { createPushHandler } from './push-http.mjs';
@@ -67,6 +68,8 @@ const playerDetails = new Map();
 const playerDetailPending = new Map();
 const knownLineupPlayers = new Map();
 const playerPhotos = new Map();
+const portraitSources = new Map();
+const portraitByProfile = new Map();
 const positionalHistoryCache = new Map();
 const positionalHistoryPending = new Map();
 let goalLiveSocket = null;
@@ -180,8 +183,18 @@ function sameFixtureTeamsAndDay(first, second) {
 }
 function mergeGoalFixtures(flashFixtures, goalFixtures, currentFixtures = []) {
   const rows = fixtureRowsOf(goalFixtures);
+  const pairKey = item => {
+    const { home, away } = teamIdsOfFixture(item);
+    return home && away ? `${home}:${away}` : '';
+  };
+  const goalByPair = Map.groupBy(rows, pairKey);
+  const flashByPair = Map.groupBy(flashFixtures, pairKey);
   for (const fixture of flashFixtures) {
-    const candidates = rows.filter(goal => sameFixtureTeamsAndDay(fixture, goal));
+    const pair = pairKey(fixture);
+    const sameTeams = pair ? goalByPair.get(pair) || [] : [];
+    const nearby = sameTeams.filter(goal => sameFixtureTeamsAndDay(fixture, goal));
+    // At most one home fixture against the same opponent in the regular season.
+    const candidates = !nearby.length && sameTeams.length === 1 && flashByPair.get(pair)?.length === 1 ? sameTeams : nearby;
     if (candidates.length === 1) {
       const goal = candidates[0];
       fixture.goalFixtureId = String(goal.id || goal.fixtureId || '');
@@ -365,20 +378,20 @@ function rememberClubCrest(team, fallback) {
   if (clubCrests.size >= 128) clubCrests.delete(clubCrests.keys().next().value);
   clubCrests.set(filename, { expiresAt: 0 });
 }
-async function fetchClubCrest(filename) {
-  const response = await fetch(`${GOAL_MEDIA_ORIGIN}/badges/${filename}`, {
-    signal: AbortSignal.timeout(8000), redirect: 'error'
+async function fetchImage(source, limit) {
+  const response = await fetch(source, {
+    headers: { Accept: 'image/*' }, signal: AbortSignal.timeout(6000), redirect: 'error'
   });
   const type = response.headers.get('content-type')?.split(';')[0];
-  if (!response.ok || !response.body || !/^image\/(?:jpeg|png|webp)$/.test(type || '') || Number(response.headers.get('content-length')) > CREST_LIMIT) {
+  if (!response.ok || !response.body || !/^image\/(?:jpeg|png|webp)$/.test(type || '') || Number(response.headers.get('content-length')) > limit) {
     await response.body?.cancel();
-    throw new Error('Crest unavailable');
+    return null;
   }
   const chunks = [];
   let length = 0;
   for await (const chunk of response.body) {
     length += chunk.length;
-    if (length > CREST_LIMIT) throw new Error('Crest exceeded size limit');
+    if (length > limit) return null;
     chunks.push(chunk);
   }
   const bytes = Buffer.concat(chunks, length);
@@ -386,7 +399,10 @@ async function fetchClubCrest(filename) {
   if (bytes.subarray(0, 8).toString('hex') === '89504e470d0a1a0a') return { type: 'image/png', bytes };
   if (bytes.subarray(0, 3).toString('hex') === 'ffd8ff') return { type: 'image/jpeg', bytes };
   if (bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP') return { type: 'image/webp', bytes };
-  throw new Error('Invalid crest image');
+  return null;
+}
+function fetchClubCrest(filename) {
+  return fetchImage(`${GOAL_MEDIA_ORIGIN}/badges/${filename}`, CREST_LIMIT);
 }
 function rememberFixtures(payload) {
   const rows = Array.isArray(payload?.data) ? payload.data : Array.isArray(payload) ? payload : [];
@@ -436,6 +452,36 @@ function approvedUrl(value, host) {
   try { const url = new URL(String(value || '')); return url.protocol === 'https:' && url.hostname === host ? url.href : ''; }
   catch { return ''; }
 }
+function portraitSource(value) {
+  let url;
+  try { url = new URL(value); } catch { return ''; }
+  if (url.protocol !== 'https:' || url.port || url.username || url.password || url.search || url.hash) return '';
+  const { hostname, pathname } = url;
+  if (hostname === 'media.goal-api.com' && /^\/badges\/players\/[a-z0-9._-]{1,140}\.(?:png|jpe?g|webp)$/i.test(pathname)) return url.href;
+  if (hostname === 'static.flashscore.com' && /^\/res\/image\/data\/[a-z0-9_-]{1,120}\.(?:png|jpe?g|webp)$/i.test(pathname)) return url.href;
+  if (hostname === 'media.api-sports.io' && /^\/football\/players\/\d+\.png$/.test(pathname)) return url.href;
+  return '';
+}
+function rememberPortrait(player) {
+  const urls = [...new Set([player.image, player.playerImage, player.photo, player.avatar].map(portraitSource).filter(Boolean))];
+  const profile = [player.profileId, player.id].find(value => flashscorePortraitPath(value));
+  const fallback = profile || (typeof player.portraitPath === 'string' && player.portraitPath.startsWith('/api/player-portraits/')
+    ? player.portraitPath.slice('/api/player-portraits/'.length) : '');
+  if (!urls.length) return player;
+  const hash = createHash('sha256').update(JSON.stringify([urls, fallback])).digest('hex');
+  const id = `cdn-portrait-${hash.slice(0, 16)}/${hash.slice(16, 24)}`;
+  const image = `/api/player-portraits/${id}`;
+  if (!portraitSources.has(id)) {
+    if (portraitSources.size >= 3000) portraitSources.delete(portraitSources.keys().next().value);
+    portraitSources.set(id, { urls, fallback: flashscorePortraitPath(fallback) ? fallback : '' });
+  }
+  if (profile) {
+    if (portraitByProfile.size >= 3000 && !portraitByProfile.has(profile)) portraitByProfile.delete(portraitByProfile.keys().next().value);
+    portraitByProfile.set(profile, image);
+  }
+  return { ...player, image, portraitPath: image };
+}
+
 function goalPortraitOf(player) {
   for (const value of [player?.image, player?.playerImage, player?.photo, player?.avatar]) {
     const url = approvedUrl(value, 'media.goal-api.com');
@@ -444,11 +490,6 @@ function goalPortraitOf(player) {
     if (flashscore && /^\/res\/image\/data\/[A-Za-z0-9._-]+$/.test(new URL(flashscore).pathname)) return flashscore;
   }
   return '';
-}
-function nameTokens(value) {
-  const transliteration = { а:'a', б:'b', в:'v', г:'g', д:'d', е:'e', ё:'e', ж:'zh', з:'z', и:'i', й:'y', к:'k', л:'l', м:'m', н:'n', о:'o', п:'p', р:'r', с:'s', т:'t', у:'u', ф:'f', х:'kh', ц:'ts', ч:'ch', ш:'sh', щ:'shch', ъ:'', ы:'y', ь:'', э:'e', ю:'yu', я:'ya' };
-  const latin = String(value || '').toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[а-яё]/g, (letter) => transliteration[letter] ?? letter);
-  return latin.split(/[^a-z0-9]+/).filter(Boolean);
 }
 function apiFootballMatch(goalPlayer, squad) {
   const playerName = goalPlayer?.name || goalPlayer?.lineupPlayer || goalPlayer?.displayName || '';
@@ -599,12 +640,10 @@ async function enrichRoster(teamId, payload) {
 function mergeFlashscoreRosterWithGoal(flashscorePayload, goalPayload) {
   const flashRows = Array.isArray(flashscorePayload?.data) ? flashscorePayload.data : [];
   const goalRows = Array.isArray(goalPayload?.data) ? goalPayload.data : [];
-  const keyOf = (value) => nameTokens(value).sort().join(' ');
-  const flashNames = new Set(flashRows.map((player) => keyOf(player?.name)).filter(Boolean));
-  const data = flashRows.map((player) => {
-    const key = keyOf(player?.name);
+  const data = uniquePlayers(flashRows).map((player) => {
+    const key = playerNameKey(player);
     if (!key) return player;
-    const matches = goalRows.filter((candidate) => keyOf(candidate?.name || candidate?.lineupPlayer || candidate?.displayName) === key &&
+    const matches = goalRows.filter((candidate) => playerNameKey(candidate) === key &&
       (!player.number || !candidate.number || String(player.number) === String(candidate.number)));
     if (matches.length !== 1) return player;
     const goal = matches[0];
@@ -619,26 +658,16 @@ function mergeFlashscoreRosterWithGoal(flashscorePayload, goalPayload) {
       portraitSource: player.image ? 'Flashscore' : image ? 'GOAL API' : player.portraitSource
     };
   });
-  const supplementalNames = new Set();
-  for (const goal of goalRows) {
-    const name = String(goal?.name || goal?.lineupPlayer || goal?.displayName || '').trim();
-    const key = keyOf(name);
-    if (!key || flashNames.has(key) || supplementalNames.has(key)) continue;
-    supplementalNames.add(key);
-    const image = goalPortraitOf(goal);
-    const supplemental = {
-      ...goal,
-      id: String(goal.id || goal.playerId || goal.player_id || `goal-${key.replace(/[^a-z0-9]+/gi, '-')}`),
-      name,
-      number: goal.number ?? goal.shirtNumber ?? '',
-      age: goal.age ?? null,
-      type: goal.type || goal.position || '',
-      playerPosition: goal.playerPosition || goal.position || ''
-    };
-    if (image) { supplemental.image = image; supplemental.portraitSource = 'GOAL API'; }
-    data.push(supplemental);
-  }
   return { ...flashscorePayload, data, supplementalProvider: goalRows.length ? 'GOAL API' : '' };
+}
+
+function currentGoalRoster(payload) {
+  const rows = Array.isArray(payload?.data) ? payload.data : [];
+  return { ...payload, data: uniquePlayers(rows.filter(player => {
+    const position = player?.playerPosition || player?.type || player?.position || '';
+    return /^(?:goalkeepers?|keepers?|gk|defenders?|df|midfielders?|mf|forwards?|strikers?|fw)$/i.test(String(position).trim()) &&
+      player.active !== false && !/^(?:former|inactive|departed|retired|transferred)$/i.test(player.status || '');
+  })) };
 }
 function lineupArrayKey(key) { return /starting|starter|substitut|bench/i.test(String(key || '')); }
 function collectLineupPlayers(value, insideLineup = false, output = [], seen = new Set()) {
@@ -769,6 +798,29 @@ async function goalLineupsFor(fixtureId, fixture) {
 function lineupTeamOf(payload, side) {
   const data = payload?.data || payload || {};
   return data[side] || data[`${side}Team`] || {};
+}
+
+function cleanLineupTeam(team) {
+  const arrays = Object.entries(team).filter(([key, value]) => Array.isArray(value) && lineupArrayKey(key));
+  const starterList = team.startingLineups || team.starting_lineups || arrays.find(([key]) => /starting|starter/i.test(key))?.[1] || [];
+  const bench = team.substitutes || team.substitute || team.bench || arrays.find(([key]) => /substitut|bench/i.test(key))?.[1] || [];
+  const starters = uniquePlayers(starterList);
+  const players = uniquePlayers([...starters, ...bench]);
+  const clean = { ...team, startingLineups: players.slice(0, starters.length), substitutes: players.slice(starters.length) };
+  for (const [key] of arrays) if (key !== 'startingLineups' && key !== 'substitutes') delete clean[key];
+  return clean;
+}
+
+function supplementLineupPortraits(team, supplement) {
+  const other = [...supplement.startingLineups, ...supplement.substitutes];
+  const supplementPlayer = player => {
+    const candidates = other.filter(row => samePlayer(player, row));
+    if (candidates.length !== 1) return player;
+    const extra = candidates[0];
+    const image = goalPortraitOf(extra);
+    return { ...player, playerImage: player.playerImage || image, portraitPath: player.portraitPath || extra.portraitPath };
+  };
+  return { ...team, startingLineups: team.startingLineups.map(supplementPlayer), substitutes: team.substitutes.map(supplementPlayer) };
 }
 
 function hasLineupTeam(team) {
@@ -929,15 +981,26 @@ async function flashscorePlayerDetail(id) {
 }
 
 function rememberLineupPlayers(payload, fixture) {
+  const data = payload.data || payload;
+  const result = { ...payload, data: { ...data }, prediction: payload.prediction && { ...payload.prediction } };
   for (const side of ['home', 'away']) {
     const teamId = fixture[`${side}TeamId`];
-    for (const player of collectLineupPlayers(lineupTeamOf(payload, side))) {
-      if (!flashscorePortraitPath(player.id)) continue;
-      if (!knownLineupPlayers.has(player.id)) knownLineupPlayers.set(player.id, new Set());
-      knownLineupPlayers.get(player.id).add(teamId);
-    }
+    const present = team => {
+      const clean = cleanLineupTeam(team);
+      const convert = player => {
+        const id = [player.profileId, player.id].find(value => flashscorePortraitPath(value));
+        if (id) {
+          if (!knownLineupPlayers.has(id)) knownLineupPlayers.set(id, new Set());
+          knownLineupPlayers.get(id).add(teamId);
+        }
+        return rememberPortrait(player);
+      };
+      return { ...clean, startingLineups: clean.startingLineups.map(convert), substitutes: clean.substitutes.map(convert) };
+    };
+    result.data[side] = present(lineupTeamOf(payload, side));
+    if (payload.prediction?.[side]) result.prediction[side] = present(payload.prediction[side]);
   }
-  return payload;
+  return result;
 }
 
 function matchSquadPlayer(team, name, number) {
@@ -973,7 +1036,7 @@ async function playerProfile(teamId, url) {
     number: row?.no ?? null, age: row?.age ?? detail?.age ?? null,
     nationality: row?.nat || '', birthDate: detail?.dob || '',
     marketValue: detail?.val || '', contractUntil: detail?.ct || '',
-    photo: detail?.img ? flashscorePortraitPath(playerId) : '',
+    photo: portraitByProfile.get(playerId) || (detail?.img ? flashscorePortraitPath(playerId) : ''),
     season, league: league || currentLeague || null,
     all, rating: currentLeague?.rating ?? null, career: competitionRows,
     careerUnavailable: !detail
@@ -983,17 +1046,21 @@ async function playerProfile(teamId, url) {
 async function fetchPlayerPhoto(id) {
   if (!playerPhotos.has(id)) {
     const pending = (async () => {
+      const source = portraitSources.get(id);
+      if (source) {
+        for (const url of source.urls) {
+          const image = await fetchImage(url, 512 * 1024).catch(() => null);
+          if (image) return image;
+        }
+        return source.fallback && FLASHSCORE_ENABLED ? fetchPlayerPhoto(source.fallback) : null;
+      }
       const detail = await flashscorePlayerDetail(id);
       if (!/^[a-z0-9_-]{1,120}\.(?:png|jpe?g|webp)$/i.test(detail?.img || '')) return null;
-      const response = await fetch(`https://static.flashscore.com/res/image/data/${detail.img}`, {
-        signal: AbortSignal.timeout(8000), redirect: 'error'
-      });
-      const type = response.headers.get('content-type');
-      if (!response.ok || !/^image\/(?:png|jpeg|webp)$/i.test(type || '')) throw new Error('Player photo unavailable');
-      const bytes = Buffer.from(await response.arrayBuffer());
-      if (!bytes.length || bytes.length > 512 * 1024) throw new Error('Invalid player photo size');
-      return { type, bytes };
-    })().catch(error => { playerPhotos.delete(id); throw error; });
+      return fetchImage(`https://static.flashscore.com/res/image/data/${detail.img}`, 512 * 1024);
+    })().then(image => {
+      if (!image) playerPhotos.delete(id);
+      return image;
+    }).catch(error => { playerPhotos.delete(id); throw error; });
     playerPhotos.set(id, pending);
     if (playerPhotos.size > 100) playerPhotos.delete(playerPhotos.keys().next().value);
   }
@@ -1054,6 +1121,7 @@ const server = http.createServer(async (req, res) => {
     if (!crest) return send(res, 404, { error: 'Unknown club crest' });
     if (!crest.pending && Date.now() >= crest.expiresAt) {
       crest.pending = fetchClubCrest(filename).then(image => {
+        if (!image) throw new Error('Crest unavailable');
         crest.image = image;
         crest.expiresAt = Date.now() + 24 * 60 * 60_000;
       }).catch(() => {
@@ -1069,7 +1137,7 @@ const server = http.createServer(async (req, res) => {
     const season = url.searchParams.get('season') || process.env.GOAL_RPL_SEASON || '2026';
     if (!/^20\d{2}$/.test(season)) return send(res, 400, { error: 'Season must be a four-digit year' });
     const today = moscowDay();
-    const to = shiftDay(today, 30);
+    const to = `${Number(season) + 1}-06-30`;
     const flashscorePromise = FLASHSCORE_ENABLED
       ? flashscoreGet('/api/season').then((payload) => flashscoreSeasonPayload(payload, season)).catch((error) => { console.warn('Flashscore data unavailable:', error.message); return null; })
       : Promise.resolve(null);
@@ -1118,14 +1186,15 @@ const server = http.createServer(async (req, res) => {
   const portraitMatch = url.pathname.match(/^\/api\/player-portraits\/([a-z0-9-]{1,100}\/[a-z0-9]{8})$/i);
   if (portraitMatch) {
     const id = portraitMatch[1];
-    if (!FLASHSCORE_ENABLED) return send(res, 404, { error: 'Portrait unavailable' });
+    const registered = portraitSources.has(id);
+    if (!registered && (!FLASHSCORE_ENABLED || id.startsWith('cdn-portrait-'))) return send(res, 404, { error: 'Portrait unavailable' });
     try {
-      if (!knownLineupPlayers.has(id) && !(await flashscoreSquadPlayers()).some(player => player.id === id)) {
+      if (!registered && !knownLineupPlayers.has(id) && !(await flashscoreSquadPlayers()).some(player => player.id === id)) {
         return send(res, 404, { error: 'Unknown player' });
       }
       const photo = await fetchPlayerPhoto(id);
       return photo ? send(res, 200, photo.bytes, photo.type, { 'Cache-Control': 'public, max-age=86400' })
-        : send(res, 404, { error: 'Portrait unavailable' }, undefined, { 'Cache-Control': 'public, max-age=1800' });
+        : send(res, 404, { error: 'Portrait unavailable' }, undefined, { 'Cache-Control': 'public, max-age=60' });
     } catch { return send(res, 502, { error: 'Не удалось загрузить портрет' }); }
   }
   const playerMatch = url.pathname.match(/^\/api\/teams\/([a-zA-Z0-9_-]{1,64})\/player$/);
@@ -1144,7 +1213,8 @@ const server = http.createServer(async (req, res) => {
     if (FLASHSCORE_ENABLED && flashscoreTeamCode) {
       try {
         const proxyRoster = flashscoreRoster(await flashscoreSquadPlayers(), flashscoreTeamCode);
-        let merged = proxyRoster;
+        if (!proxyRoster.data.length) throw new Error('Primary squad is empty');
+        let merged = { ...proxyRoster, data: uniquePlayers(proxyRoster.data) };
         if (GOAL_API_KEY) {
           try {
             const goalRoster = await goalGet(`/teams/${encodeURIComponent(teamId)}/players`, 6 * 60 * 60_000);
@@ -1152,14 +1222,14 @@ const server = http.createServer(async (req, res) => {
           } catch (error) { console.warn('GOAL API roster supplement unavailable:', error.message); }
         }
         const enriched = await enrichRoster(teamId, merged);
-        return send(res, 200, { ...enriched.payload, portraitFallback: enriched.meta, provider: 'Flashscore' });
+        return send(res, 200, { ...enriched.payload, data: enriched.payload.data.map(rememberPortrait), portraitFallback: enriched.meta, provider: 'Flashscore' });
       } catch (error) { console.warn('Flashscore roster unavailable:', error.message); }
     }
     if (!GOAL_API_KEY) return send(res, 502, { error: 'Flashscore roster unavailable and GOAL API is not configured' });
     try {
       const payload = await goalGet(`/teams/${encodeURIComponent(teamId)}/players`, 6 * 60 * 60_000);
-      const enriched = await enrichRoster(teamId, payload);
-      return send(res, 200, { ...enriched.payload, portraitFallback: enriched.meta, provider: 'GOAL API' });
+      const enriched = await enrichRoster(teamId, currentGoalRoster(payload));
+      return send(res, 200, { ...enriched.payload, data: enriched.payload.data.map(rememberPortrait), portraitFallback: enriched.meta, provider: 'GOAL API' });
     } catch (error) {
       console.error('GOAL API roster request failed:', error.message);
       return send(res, 502, { error: 'Не удалось загрузить состав команды', status: error.status || 502 });
@@ -1178,8 +1248,11 @@ const server = http.createServer(async (req, res) => {
           flashscoreSquadPlayers().catch(() => [])
         ]);
         flashscoreLineups = flashscoreMatchLineups(matchPayload, fixture, rosterMapForFixture(players, fixture));
-        if (hasLineupTeam(lineupTeamOf(flashscoreLineups, 'home')) &&
-            hasLineupTeam(lineupTeamOf(flashscoreLineups, 'away'))) return send(res, 200, rememberLineupPlayers(flashscoreLineups, fixture));
+        const direct = ['home', 'away'].map(side => cleanLineupTeam(lineupTeamOf(flashscoreLineups, side)));
+        if (direct.every(team => team.startingLineups.length === 11 &&
+          [...team.startingLineups, ...team.substitutes].every(goalPortraitOf))) {
+          return send(res, 200, rememberLineupPlayers(flashscoreLineups, fixture));
+        }
       } catch (error) { console.warn('Flashscore lineups unavailable:', error.message); }
     }
     const goalPayload = await goalLineupsFor(fixtureId, fixture).catch(error => {
@@ -1189,11 +1262,16 @@ const server = http.createServer(async (req, res) => {
     let payload = goalPayload || flashscoreLineups;
     if (goalPayload && flashscoreLineups) {
       const sides = ['home', 'away'];
-      const useFlash = side => hasLineupTeam(lineupTeamOf(flashscoreLineups, side));
-      if (sides.some(useFlash)) {
-        const data = Object.fromEntries(sides.map(side => [side, lineupTeamOf(useFlash(side) ? flashscoreLineups : goalPayload, side)]));
-        payload = { data, provider: sides.some(side => !useFlash(side) && hasLineupTeam(data[side])) ? 'Flashscore + GOAL API' : 'Flashscore' };
+      const providers = new Set();
+      const data = { ...goalPayload.data };
+      for (const side of sides) {
+        const flash = cleanLineupTeam(lineupTeamOf(flashscoreLineups, side));
+        const goal = cleanLineupTeam(lineupTeamOf(goalPayload, side));
+        const useFlash = flash.startingLineups.length >= goal.startingLineups.length && flash.startingLineups.length > 0;
+        if (useFlash || goal.startingLineups.length) providers.add(useFlash ? 'Flashscore' : 'GOAL API');
+        data[side] = useFlash ? supplementLineupPortraits(flash, goal) : supplementLineupPortraits(goal, flash);
       }
+      payload = { ...goalPayload, data, provider: [...providers].join(' + ') || goalPayload.provider };
     }
     payload = await lineupWithPrediction(payload, fixture);
     if (payload) return send(res, 200, rememberLineupPlayers(payload, fixture));
